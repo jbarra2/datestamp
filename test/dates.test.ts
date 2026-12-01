@@ -102,6 +102,7 @@ describe.each(MACHINE_ZONES)("with the machine in %s", (machineZone, localHour) 
       ["forward across midnight", clock(2026, 11, 25, 20, 0, 0), "Asia/Tokyo", clock(2026, 11, 26, 5, 0, 0)],
       ["half-hour zone", clock(2026, 11, 25, 0, 0, 0), "Asia/Kolkata", clock(2026, 11, 25, 5, 30, 0)],
       ["UTC itself", clock(2026, 11, 25, 22, 22, 33), "UTC", clock(2026, 11, 25, 22, 22, 33)],
+      ["to exactly local midnight", clock(2026, 11, 26, 8, 0, 0), LA, clock(2026, 11, 26, 0, 0, 0)],
     ])("%s", (_label, utc, zone, expected) => {
       expect(utcToZone(utc, zone)).toEqual(expected);
     });

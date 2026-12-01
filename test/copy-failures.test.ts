@@ -118,3 +118,33 @@ describe("after the copy has its name", () => {
     expect(copied.warnings).toEqual([expect.stringMatching(/couldn't flush the folder .*EINVAL/)]);
   });
 });
+
+describe("a write that corrupts the bytes", () => {
+  it("is caught by reading the copy back: nothing is named, and the temporary file is removed", async () => {
+    const copyJob = await job();
+    const prototype = await fileHandlePrototype();
+    // The one form of write() the copy uses: buffer, offset, length, position.
+    const realWrite = prototype.write as (
+      this: FileHandle,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number,
+    ) => Promise<{ bytesWritten: number; buffer: Buffer }>;
+    vi.spyOn(prototype, "write").mockImplementation(async function (
+      this: FileHandle,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number,
+    ) {
+      const flipped = Buffer.from(buffer.subarray(offset, offset + length));
+      flipped[0] = (flipped[0] ?? 0) ^ 0xff;
+      return realWrite.call(this, flipped, 0, length, position);
+    } as FileHandle["write"]);
+    const error = await copyIntoLibrary(copyJob, () => false).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CopyError);
+    expect((error as CopyError).message).toMatch(/the copy doesn't match the source/);
+    expect(await readdir(folder)).toEqual([]);
+  });
+});

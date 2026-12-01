@@ -112,7 +112,7 @@ describe("copyIntoLibrary", () => {
   it("refuses a source whose size changed since it was read", async () => {
     const job = await sourceFile("photo.jpg", "photo bytes");
     await writeFile(job.source, "photo bytes, and more");
-    await expect(copyIntoLibrary(job, nothingTaken)).rejects.toThrow(/changed since it was read/);
+    await expect(copyIntoLibrary(job, nothingTaken)).rejects.toThrow(/size changed since it was read/);
     expect(await readdir(folder)).toEqual([]);
   });
 

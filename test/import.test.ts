@@ -370,6 +370,15 @@ describe("datestamp import", () => {
       expect(await tree(source)).toEqual(before);
     });
 
+    it("and escapes the folder names in its message", async () => {
+      const odd = join(root, "export\u{202e}gpj");
+      await mkdir(odd);
+      const run = await datestamp(["import", odd, join(odd, "library"), "--apply"]);
+      expect(run.code).toBe(1);
+      expect(run.stderr).not.toMatch(/\u{202e}/u);
+      expect(run.stderr).toContain("export\\u{202e}gpj");
+    });
+
     it("a source inside the library", async () => {
       const inner = join(library, "incoming");
       await mkdir(inner, { recursive: true });

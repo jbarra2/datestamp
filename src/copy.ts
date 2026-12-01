@@ -122,7 +122,7 @@ async function writeTemp(job: CopyJob): Promise<string> {
   }
   let temp: { path: string; handle: FileHandle } | undefined;
   try {
-    if (source.stats.size !== job.size) throw new CopyError("the source changed since it was read");
+    if (source.stats.size !== job.size) throw new CopyError("the source's size changed since it was read");
     temp = await createTemp(job.folder);
     if ((await copyBytes(source.handle, temp.handle)) !== job.sha256) {
       throw new CopyError("the source changed since it was read");

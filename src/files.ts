@@ -111,8 +111,8 @@ export async function scanLibrary(root: string, exists: boolean): Promise<Librar
       throw new Error(`couldn't read the library folder ${folder}: ${messageOf(error)}`);
     }
     for (const entry of entries) {
+      // A link is neither a folder nor a file here, so it is never followed.
       scan.names.take(segments, entry.name);
-      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         folders.push([...segments, entry.name]);
         continue;

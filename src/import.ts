@@ -186,7 +186,6 @@ export async function applyPlan(plan: Plan): Promise<Entry[]> {
         { source: entry.path, sha256: entry.sha256, size: entry.size, folder: real, name },
         isTaken,
       );
-      plan.names.take(folder, copied.name);
       results.push({ ...entry, target: { folder, name: copied.name }, warnings: copied.warnings });
     } catch (error) {
       if (error instanceof CopyError && error.diskFull) diskFull = true;
