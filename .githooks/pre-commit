@@ -1,0 +1,83 @@
+#!/bin/sh
+# pre-commit: refuses staged paths that must never be committed, then scans the
+# staged changes for secrets with gitleaks. pre-merge-commit runs this same file
+# before git records a merge.
+
+hooks_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
+# gitleaks reads its config from the folder it runs in, so run from the top.
+top=$(git rev-parse --show-toplevel) && cd "$top" || exit 1
+. "$hooks_dir/real-history.sh" || exit 1
+real_history pre-commit || exit 1
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# 1. Paths. -z lists every name exactly as it is, so names with non-ASCII
+#    letters, quotes or spaces are checked too. Deletions are left out, so a
+#    file committed by mistake can be removed. Each step writes a file and is
+#    checked on its own, so a failure can't pass for "no bad paths".
+if ! git diff --cached --name-only --no-renames --diff-filter=d -z >"$tmp/list"; then
+  echo "pre-commit: could not list the staged files." >&2
+  exit 1
+fi
+# The rules read one name per line, so a newline in a name would split it in two.
+# A name with any control character is refused before they run.
+if ! tr -cd '\001-\037\177' <"$tmp/list" >"$tmp/control"; then
+  echo "pre-commit: could not check the staged paths." >&2
+  exit 1
+fi
+if [ -s "$tmp/control" ]; then
+  echo "pre-commit: a staged path has a control character (such as a newline or a tab) in its name. Rename it; git diff --cached --name-only shows it quoted." >&2
+  exit 1
+fi
+if ! tr '\000' '\n' <"$tmp/list" >"$tmp/lines" ||
+  ! bad=$(LC_ALL=C awk -f "$hooks_dir/never-commit.awk" "$tmp/lines"); then
+  echo "pre-commit: could not check the staged paths." >&2
+  exit 1
+fi
+if [ -n "$bad" ]; then
+  {
+    echo "pre-commit: these staged paths must never be committed:"
+    printf '%s\n' "$bad" | sed 's/^/  /'
+    echo "They match the never-commit rules in .githooks/never-commit.awk: private/, secrets/ and samples/ folders,"
+    echo ".env and .envrc files, key files, *.local.*, the top-level PLAN.md, and photos, videos and their"
+    echo "sidecars outside test/fixtures/."
+    echo "Unstage each one with: git rm --cached -- <path>"
+  } >&2
+  exit 1
+fi
+
+# 2. The hooks git runs stay executable, or git on Linux skips them.
+if ! git ls-files -s -- .githooks/commit-msg .githooks/pre-commit .githooks/pre-merge-commit \
+  .githooks/pre-push >"$tmp/modes"; then
+  echo "pre-commit: could not read the modes of the staged hooks." >&2
+  exit 1
+fi
+grep -v '^100755 ' "$tmp/modes" >"$tmp/bad-modes"
+case $? in
+  0 | 1) ;;
+  *)
+    echo "pre-commit: could not check the modes of the staged hooks." >&2
+    exit 1
+    ;;
+esac
+if [ -s "$tmp/bad-modes" ]; then
+  {
+    echo "pre-commit: these hooks are staged without their executable bit, so git on Linux would skip them:"
+    cut -f 2 "$tmp/bad-modes" | sed 's/^/  /'
+    echo "Stage each one with: git add --chmod=+x -- <path>"
+  } >&2
+  exit 1
+fi
+
+# 3. Secrets in the staged changes.
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! run_gitleaks git --pre-commit --staged --redact --no-banner --verbose </dev/null; then
+    echo "pre-commit: gitleaks reported a possible secret in the staged changes, or could not run. Nothing was committed." >&2
+    exit 1
+  fi
+else
+  echo "pre-commit: warning: gitleaks is not installed, so the staged changes were not scanned for secrets." >&2
+fi
+exit 0

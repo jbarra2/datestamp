@@ -1,0 +1,23 @@
+# Store text with LF line endings, so Windows checkouts match Linux and CI.
+* text=auto eol=lf
+
+# Shell scripts and the git hooks must stay LF: Git for Windows' sh can't run
+# a script with CRLF line endings.
+*.sh text eol=lf
+.githooks/* text eol=lf
+
+# Binary files: synthetic photo and video fixtures, README screenshots.
+*.jpg binary
+*.jpeg binary
+*.heic binary
+*.heif binary
+*.dng binary
+*.png binary
+*.gif binary
+*.webp binary
+*.mov binary
+*.mp4 binary
+*.m4v binary
+*.3gp binary
+*.ico binary
+*.pdf binary
