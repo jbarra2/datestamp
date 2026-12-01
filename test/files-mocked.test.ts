@@ -121,6 +121,54 @@ describe("a listing that calls a link a folder", () => {
   });
 });
 
+// Windows' lstat calls a junction a folder when its target isn't written as a
+// drive letter (a volume GUID, for one). Only the real path shows where it
+// leads.
+describe("a link that lstat calls a folder or a file", () => {
+  it("is never walked: its real path is outside the source", async () => {
+    const src = join(root, "src");
+    await mkdir(join(root, "outside"), { recursive: true });
+    await writeFile(join(root, "outside", "private.jpg"), "p");
+    await mkdir(src);
+    await writeFile(join(src, "real.jpg"), "r");
+    await symlink(join(root, "outside"), join(src, "Trip"), "junction");
+    fake.lstatOf.set(join(src, "Trip"), join(root, "outside"));
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["real.jpg"]);
+    expect(scan.links).toEqual(["Trip"]);
+  });
+
+  it("is never imported as a file: its real path is outside the source", async (context) => {
+    const src = join(root, "src");
+    await mkdir(join(root, "outside"), { recursive: true });
+    await writeFile(join(root, "outside", "private.jpg"), "p");
+    await mkdir(src);
+    try {
+      await symlink(join(root, "outside", "private.jpg"), join(src, "photo.jpg"), "file");
+    } catch {
+      context.skip(); // Windows without Developer Mode can't make file links
+    }
+    fake.lstatOf.set(join(src, "photo.jpg"), join(root, "outside", "private.jpg"));
+
+    const scan = await walkSource(src);
+    expect(scan.media).toEqual([]);
+    expect(scan.links).toEqual(["photo.jpg"]);
+  });
+
+  it("is never indexed in the library", async () => {
+    const lib = join(root, "lib");
+    await mkdir(join(root, "outside"), { recursive: true });
+    await writeFile(join(root, "outside", "private.jpg"), "1234567");
+    await mkdir(lib);
+    await symlink(join(root, "outside"), join(lib, "2026"), "junction");
+    fake.lstatOf.set(join(lib, "2026"), join(root, "outside"));
+
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(7)).toBeUndefined();
+  });
+});
+
 describe("a file swapped between lstat and open", () => {
   it("is refused: the opened file must be the one lstat saw", async () => {
     await writeFile(join(root, "photo.jpg"), "photo");

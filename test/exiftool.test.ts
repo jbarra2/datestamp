@@ -249,4 +249,29 @@ describe("readTags", () => {
       expect(await readTags(exiftool, file)).toMatchObject({ dateTimeOriginal: "2026:11:25 14:22:33", errors: [] });
     },
   );
+
+  it("refuses an answer that names another file", async () => {
+    const file = join(folder, "asked.jpg");
+    const answering = (sourceFile: unknown): ExifTool =>
+      ({ readRaw: async () => ({ SourceFile: sourceFile, "File:MIMEType": "image/jpeg", errors: [] }) }) as unknown as ExifTool;
+    await expect(readTags(answering(join(folder, "other.jpg")), file)).rejects.toThrow(/answered for another file/);
+    await expect(readTags(answering(undefined), file)).rejects.toThrow(/answered for another file/);
+    // ExifTool writes the path back with forward slashes.
+    await expect(readTags(answering(file.replaceAll("\\", "/")), file)).resolves.toMatchObject({ mimeType: "image/jpeg" });
+  });
+
+  // ExifTool ends each answer with {ready}. A tag holding that text must not
+  // make the next file's answer someone else's.
+  it("keeps each file's own answer when a tag holds ExifTool's end marker", async () => {
+    const names = ["a.jpg", "b.jpg", "c.jpg"];
+    const dates = ["{ready}", "2026:11:25 14:22:33", "2026:12:01 09:00:00"];
+    for (const [i, name] of names.entries()) {
+      await writeFile(join(folder, name), jpeg(i));
+      await exiftool.write(join(folder, name), {}, { writeArgs: [`-EXIF:DateTimeOriginal#=${dates[i]}`, "-overwrite_original"] });
+    }
+    const results = await Promise.all(names.map((name) => readTags(exiftool, join(folder, name)).catch((e: unknown) => e)));
+    expect(results[0]).toBeInstanceOf(Error);
+    expect(results[1]).toMatchObject({ dateTimeOriginal: "2026:11:25 14:22:33" });
+    expect(results[2]).toMatchObject({ dateTimeOriginal: "2026:12:01 09:00:00" });
+  });
 });

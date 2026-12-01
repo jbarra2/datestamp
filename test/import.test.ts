@@ -161,6 +161,21 @@ describe("datestamp import", () => {
     expect(run.stderr).toContain("missing required argument 'library'");
   });
 
+  // An unquoted space, as in import My Photos lib, must not run with the wrong folders.
+  it("refuses an extra argument before doing anything", async () => {
+    const run = await datestamp(["import", source, library, "extra", "--apply"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("too many arguments");
+    await expect(lstat(library)).rejects.toThrow(/ENOENT/);
+  });
+
+  it("refuses an option it doesn't know, such as a misspelt --apply", async () => {
+    const run = await datestamp(["import", source, library, "--aply"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("unknown option '--aply'");
+    await expect(lstat(library)).rejects.toThrow(/ENOENT/);
+  });
+
   describe("dry run", () => {
     it("prints the plan and the summary, and changes nothing anywhere", async () => {
       await typicalExport();
@@ -199,7 +214,9 @@ describe("datestamp import", () => {
 
     it("converts only UTC dates with --tz", async () => {
       await typicalExport();
-      const run = await datestamp(["import", source, library, "--tz", "Asia/Tokyo"]);
+      // Written in lower case: the zone is spelled the canonical way in the output.
+      const run = await datestamp(["import", source, library, "--tz", "asia/tokyo"]);
+      expect(run.stdout).toContain("Time zone for dates stored in UTC: Asia/Tokyo\n");
       const plan = planLines(run.stdout);
       expect(plan).toContain(line("copy", "VID.mp4", ` -> ${lib("2027/01/2027-01-01_140000.mp4")} (QuickTime CreateDate, UTC to Asia/Tokyo)`));
       expect(plan).toContain(line("copy", "PXL_20261126_010000000.jpg", ` -> ${lib("2026/11/2026-11-26_100000.jpg")} (file name, UTC to Asia/Tokyo)`));
@@ -475,6 +492,23 @@ describe("datestamp import", () => {
         line("skipped", "pipe.jpg", " (not a regular file)"),
       ]);
       expect(run.stdout).toMatch(/\n {2}Left alone: +1 special file\n/);
+    });
+
+    it.runIf(!WINDOWS && !ROOT_USER)("stops plainly when part of the library can't be read, and changes nothing", async () => {
+      await put("a.jpg", jpeg(1), { "EXIF:DateTimeOriginal": "2026:11:25 14:22:33" });
+      await mkdir(join(library, "2026", "locked"), { recursive: true });
+      await chmod(join(library, "2026", "locked"), 0o000);
+      try {
+        const before = await tree(join(library, "2026"));
+        const run = await datestamp(["import", source, library, "--apply"]);
+        expect(run.code).toBe(1);
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toMatch(/^datestamp: couldn't read the library folder .*locked: .*EACCES/);
+        expect(run.stderr).not.toMatch(/\n\s+at /);
+        expect(await tree(join(library, "2026"))).toEqual(before);
+      } finally {
+        await chmod(join(library, "2026", "locked"), 0o755);
+      }
     });
 
     it.runIf(!WINDOWS && !ROOT_USER)("says plainly when it can't check a folder, without a stack trace", async () => {

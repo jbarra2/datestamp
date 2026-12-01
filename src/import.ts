@@ -84,6 +84,11 @@ class LibraryContent {
   }
 }
 
+const BAD_NAME =
+  process.platform === "win32"
+    ? "its name isn't valid UTF-8, or ends in a dot or a space, so it was left alone"
+    : "its name isn't valid UTF-8, so it was left alone";
+
 /** Sorts by path with / separators, so every system plans in the same order. */
 function byPath(a: { relative: string }, b: { relative: string }): number {
   const x = a.relative.replaceAll("\\", "/");
@@ -146,7 +151,7 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
   for (const link of scan.links) entries.push({ kind: "skipped", relative: link, reason: "a link, not followed" });
   for (const odd of scan.special) entries.push({ kind: "skipped", relative: odd, reason: "not a regular file" });
   for (const bad of scan.badNames) {
-    entries.push({ kind: "error", relative: bad, message: "its name isn't valid UTF-8, so it was left alone" });
+    entries.push({ kind: "error", relative: bad, message: BAD_NAME });
   }
   entries.sort(byPath);
 

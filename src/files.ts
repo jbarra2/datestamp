@@ -1,10 +1,11 @@
 // Walking the source and the library, and reading files without changing them.
 import { createHash, randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
+import { lstat, open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { isHiddenName, isMediaName, otherKind } from "./media.js";
+import { isHiddenName, isMediaName, isSystemName, otherKind } from "./media.js";
 import { NameBook } from "./names.js";
+import { pathNesting } from "./paths.js";
 
 /** A photo or video found in the source. */
 export interface SourceFile {
@@ -20,13 +21,16 @@ export interface SourceScan {
   media: SourceFile[];
   /** Files that aren't photos or videos, counted by extension. */
   others: Map<string, number>;
-  /** Hidden files and folders, left alone without looking inside. */
+  /** Hidden files and folders, and the system's own folders, left alone without looking inside. */
   hidden: string[];
   /** Links (symbolic links, junctions), never followed. */
   links: string[];
   /** Named pipes, sockets and devices, never opened. */
   special: string[];
-  /** Entries whose names aren't valid UTF-8, left alone. Shown with U+FFFD. */
+  /**
+   * Entries whose names can't be used as they are, left alone: not valid
+   * UTF-8 (shown with U+FFFD), or, on Windows, ending in a dot or a space.
+   */
   badNames: string[];
   /** Folders that couldn't be listed. */
   unreadable: { relative: string; message: string }[];
@@ -56,15 +60,18 @@ function kindOf(info: Stats): Kind {
   return "special";
 }
 
+const WINDOWS = process.platform === "win32";
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 const LOOSE_UTF8 = new TextDecoder("utf-8");
 
 /**
  * Lists a folder. Each name is read as raw bytes and must be valid UTF-8:
  * otherwise Node would show it with U+FFFD, and that text could name a
- * different entry, so such an entry is only ever reported, never opened. An
- * entry the listing calls a link is checked with lstat, since Windows lists
- * every reparse point as a link, including OneDrive and iCloud files.
+ * different entry, so such an entry is only ever reported, never opened. So
+ * is a Windows name that ends in a dot or a space, which Windows (and so
+ * ExifTool) opens as a different name. An entry the listing calls a link is
+ * checked with lstat, since Windows lists every reparse point as a link,
+ * including OneDrive and iCloud files.
  */
 async function listFolder(path: string): Promise<Listed[]> {
   const listed: Listed[] = [];
@@ -74,6 +81,10 @@ async function listFolder(path: string): Promise<Listed[]> {
       name = STRICT_UTF8.decode(entry.name);
     } catch {
       listed.push({ name: LOOSE_UTF8.decode(entry.name), kind: "bad" });
+      continue;
+    }
+    if (WINDOWS && /[. ]$/.test(name)) {
+      listed.push({ name, kind: "bad" });
       continue;
     }
     let kind: Kind = entry.isSymbolicLink() ? "link" : entry.isDirectory() ? "folder" : entry.isFile() ? "file" : "special";
@@ -92,8 +103,22 @@ async function stillAFolder(path: string): Promise<Kind> {
 }
 
 /**
+ * Does `path` really lead somewhere strictly inside `realRoot`? lstat can
+ * call a link a folder (Windows does for a junction to a volume GUID), so
+ * the real path decides. A path that can't be resolved doesn't count.
+ */
+async function leadsInside(realRoot: string, path: string): Promise<boolean> {
+  try {
+    return pathNesting(await realpath(path), realRoot) === "inside";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Lists the photos and videos under `root`, sorted by path. Links are listed
- * but never followed, so the walk stays inside the source.
+ * but never followed, and every folder walked and every file listed must
+ * really be inside `root`, so the walk stays inside the source.
  */
 export async function walkSource(root: string): Promise<SourceScan> {
   const scan: SourceScan = {
@@ -105,13 +130,14 @@ export async function walkSource(root: string): Promise<SourceScan> {
     badNames: [],
     unreadable: [],
   };
+  const realRoot = await realpath(root);
   const folders = [""];
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
     let entries: Listed[];
     try {
       if (folder !== "") {
         const kind = await stillAFolder(join(root, folder));
-        if (kind === "link") {
+        if (kind === "link" || (kind === "folder" && !(await leadsInside(realRoot, join(root, folder))))) {
           scan.links.push(folder);
           continue;
         }
@@ -125,12 +151,13 @@ export async function walkSource(root: string): Promise<SourceScan> {
     for (const { name, kind } of entries) {
       const relative = folder === "" ? name : join(folder, name);
       if (kind === "bad") scan.badNames.push(relative);
-      else if (isHiddenName(name)) scan.hidden.push(relative);
+      else if (isHiddenName(name) || isSystemName(name)) scan.hidden.push(relative);
       else if (kind === "link") scan.links.push(relative);
       else if (kind === "folder") folders.push(relative);
       else if (kind === "special") scan.special.push(relative);
-      else if (isMediaName(name)) scan.media.push({ path: join(root, relative), relative, name });
-      else scan.others.set(otherKind(name), (scan.others.get(otherKind(name)) ?? 0) + 1);
+      else if (!isMediaName(name)) scan.others.set(otherKind(name), (scan.others.get(otherKind(name)) ?? 0) + 1);
+      else if (await leadsInside(realRoot, join(root, relative))) scan.media.push({ path: join(root, relative), relative, name });
+      else scan.links.push(relative);
     }
   }
   scan.media.sort((a, b) => byText(a.relative, b.relative));
@@ -165,25 +192,30 @@ export interface LibraryScan {
 }
 
 /**
- * Indexes the library. Links are named but never followed. A folder that
- * can't be read stops the run, since a duplicate could hide in it.
+ * Indexes the library. Links are named but never followed, the system's own
+ * folders are named but never read, and every folder read must really be
+ * inside the library. A folder that can't be read stops the run, since a
+ * duplicate could hide in it.
  */
 export async function scanLibrary(root: string, exists: boolean): Promise<LibraryScan> {
   const scan: LibraryScan = { bySize: new Map(), names: new NameBook(), leftovers: [] };
   if (!exists) return scan;
+  const realRoot = await realpath(root);
   const folders: string[][] = [[]];
   for (let segments = folders.pop(); segments !== undefined; segments = folders.pop()) {
     const folder = join(root, ...segments);
     let entries: Listed[];
     try {
-      if (segments.length > 0 && (await stillAFolder(folder)) !== "folder") continue;
+      if (segments.length > 0 && ((await stillAFolder(folder)) !== "folder" || !(await leadsInside(realRoot, folder)))) {
+        continue;
+      }
       entries = await listFolder(folder);
     } catch (error) {
       throw new Error(`couldn't read the library folder ${folder}: ${messageOf(error)}`);
     }
     for (const { name, kind } of entries) {
       scan.names.take(segments, name);
-      if (kind === "folder") folders.push([...segments, name]);
+      if (kind === "folder" && !isSystemName(name)) folders.push([...segments, name]);
       if (kind !== "file") continue;
       const path = join(folder, name);
       if (isTempName(name)) {

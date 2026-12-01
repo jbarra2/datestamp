@@ -150,3 +150,24 @@ describe("a write that corrupts the bytes", () => {
     expect(await readdir(folder)).toEqual([]);
   });
 });
+
+describe("a temporary file that can't be removed after a failure", () => {
+  it("is named in the error when the copy fails", async () => {
+    const copyJob = await job();
+    const prototype = await fileHandlePrototype();
+    vi.spyOn(prototype, "write").mockRejectedValue(Object.assign(new Error("EIO: bad sector"), { code: "EIO" }));
+    failures.unlink = "EBUSY";
+    await expect(copyIntoLibrary(copyJob, () => false)).rejects.toThrow(
+      /EIO: bad sector; couldn't remove the temporary file .*\.datestamp-[0-9a-f]{16}\.tmp: EBUSY/,
+    );
+  });
+
+  it("is named in the error when naming the copy fails", async () => {
+    const copyJob = await job();
+    failures.link = "EACCES";
+    failures.unlink = "EBUSY";
+    await expect(copyIntoLibrary(copyJob, () => false)).rejects.toThrow(
+      /EACCES.*; couldn't remove the temporary file .*\.datestamp-[0-9a-f]{16}\.tmp: EBUSY/,
+    );
+  });
+});

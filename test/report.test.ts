@@ -55,6 +55,15 @@ describe("errors", () => {
     );
   });
 
+  it("list other kinds of file in the same order on every system", () => {
+    const others = report([]);
+    others.others = new Map([
+      [".txt", 2],
+      [".aae", 1],
+    ]);
+    expect(formatReport(others)).toMatch(/\n {2}Left alone: +3 other files \(\.aae 1, \.txt 2\)\n/);
+  });
+
   it("include files that weren't handled", () => {
     expect(countErrors(report([{ kind: "error", relative: "a.jpg", message: "it isn't a photo or video" }, copied]))).toBe(1);
   });

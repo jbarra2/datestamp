@@ -12,6 +12,17 @@ import { checkPaths, PathRefusal } from "../src/paths.ts";
 import { countErrors } from "../src/report.ts";
 import { makeTempDir, removeTempDir } from "./temp.ts";
 
+// mkdir can be given a hook for one path: to fail, or to do something else.
+const hooks = vi.hoisted(() => ({ mkdir: undefined as undefined | ((path: string) => Promise<void> | undefined) }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    mkdir: async (path: string, options?: object) => (await hooks.mkdir?.(String(path))) ?? real.mkdir(path, options as never),
+  };
+});
+
 vi.mock("../src/copy.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/copy.ts")>();
   return { ...real, copyIntoLibrary: vi.fn(real.copyIntoLibrary) };
@@ -31,6 +42,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  hooks.mkdir = undefined;
   vi.mocked(copyIntoLibrary).mockReset();
   vi.restoreAllMocks();
   await removeTempDir(root);
@@ -71,6 +83,16 @@ describe("planning", () => {
     ]);
   });
 
+  it("reports a file ExifTool has an error for, even when it calls it a photo", async () => {
+    await files({ "day1.jpg": "photo 1", "day2.jpg": "photo 2" });
+    const read: ReadTags = async (file) =>
+      basename(file) === "day2.jpg" ? { ...(await byName(file)), errors: ["File format error"] } : byName(file);
+    expect(summary((await plan(undefined, read)).entries)).toEqual([
+      ["copy", "day1.jpg", "2026-11-01_100000.jpg"],
+      ["error", "day2.jpg", "ExifTool couldn't read it: File format error"],
+    ]);
+  });
+
   it.runIf(!WINDOWS && !ROOT_USER)("reports a source file it can't open and plans the rest", async () => {
     await files({ "day1.jpg": "photo 1", "day2.jpg": "photo 2" });
     await chmod(join(source, "day2.jpg"), 0o000);
@@ -103,7 +125,7 @@ describe("planning", () => {
     await writeFile(Buffer.concat([Buffer.from(source + (WINDOWS ? "\\" : "/")), Buffer.from(bad)]), "photo");
     const entries = (await plan()).entries;
     expect(entries).toEqual([
-      { kind: "error", relative: expect.stringMatching(/^a\u{fffd}+\.jpg$/u), message: "its name isn't valid UTF-8, so it was left alone" },
+      { kind: "error", relative: expect.stringMatching(/^a\u{fffd}+\.jpg$/u), message: expect.stringMatching(/^its name isn't valid UTF-8, .*so it was left alone$/) },
     ]);
   });
 });
@@ -119,6 +141,33 @@ describe("--apply", () => {
       ["error", "day3.jpg", "not copied: the disk is full"],
     ]);
     expect(copyIntoLibrary).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a full disk while making a year or month folder as a full disk", async () => {
+    await files({ "day1.jpg": "photo 1", "day2.jpg": "photo 2" });
+    const planned = await plan();
+    // libraryFolder works on the library's real path, so match the end.
+    const year = join("library", "2026");
+    hooks.mkdir = async (path) => {
+      if (path.endsWith(year)) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      return undefined;
+    };
+    expect(summary(await applyPlan(planned))).toEqual([
+      ["error", "day1.jpg", "couldn't copy: the disk is full: ENOSPC: no space left on device"],
+      ["error", "day2.jpg", "not copied: the disk is full"],
+    ]);
+    expect(copyIntoLibrary).not.toHaveBeenCalled();
+  });
+
+  it("doesn't call a file a duplicate of one skipped after a full disk", async () => {
+    await files({ "day1.jpg": "photo 1", "day2.jpg": "photo 2", "day2b.jpg": "photo 2" });
+    const planned = await plan();
+    vi.mocked(copyIntoLibrary).mockRejectedValueOnce(new CopyError("the disk is full: ENOSPC", true));
+    expect(summary(await applyPlan(planned))).toEqual([
+      ["error", "day1.jpg", "couldn't copy: the disk is full: ENOSPC"],
+      ["error", "day2.jpg", "not copied: the disk is full"],
+      ["error", "day2b.jpg", "not copied: it's the same as day2.jpg, whose copy failed"],
+    ]);
   });
 
   it("goes on after any other failed copy", async () => {
@@ -176,6 +225,19 @@ describe("--apply", () => {
   });
 
   describe("checks the folders again before writing anything", () => {
+    it("refuses a library that turned out to be the source once created", async () => {
+      await files({ "day1.jpg": "photo 1" });
+      const library = join(root, "library");
+      const planned = await plan(library);
+      hooks.mkdir = async (path) => {
+        if (path !== library) return undefined;
+        await symlink(source, library, "junction");
+      };
+      await expect(applyPlan(planned)).rejects.toThrow(PathRefusal);
+      expect(copyIntoLibrary).not.toHaveBeenCalled();
+      expect(await readdir(source)).toEqual(["day1.jpg"]);
+    });
+
     it("refuses a library that became a link to the source after the plan", async () => {
       await files({ "day1.jpg": "photo 1" });
       const planned = await plan();

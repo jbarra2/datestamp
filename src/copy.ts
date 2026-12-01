@@ -74,7 +74,8 @@ export async function libraryFolder(library: string, segments: readonly string[]
   for (const segment of segments) {
     const next = join(current, segment);
     await mkdir(next).catch((error: unknown) => {
-      if (codeOf(error) !== "EEXIST") throw error;
+      // A full disk here is a full disk too, so the rest of the run stops.
+      if (codeOf(error) !== "EEXIST") throw asCopyError(error);
     });
     current = await realpath(next);
     if (isOutside(realLibrary, current)) {

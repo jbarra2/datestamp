@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { DefaultExiftoolArgs, ExifTool } from "exiftool-vendored";
 import type { DateTags } from "./dates.js";
 
@@ -36,6 +36,18 @@ export const READ_ARGS: readonly string[] = Object.freeze([
   "-ExifTool:Error",
 ]);
 
+/**
+ * Do two absolute paths name the same file, as ExifTool writes them back?
+ * ExifTool turns backslashes into slashes; Windows ignores case.
+ */
+function samePath(a: string, b: string): boolean {
+  const normal = (path: string): string => {
+    const slashed = path.replaceAll("\\", "/");
+    return process.platform === "win32" ? slashed.toLowerCase() : slashed;
+  };
+  return normal(a) === normal(b);
+}
+
 /** The tags datestamp uses from one file, as ExifTool printed them. */
 export interface FileTags extends DateTags {
   mimeType: unknown;
@@ -51,6 +63,12 @@ export interface FileTags extends DateTags {
 export async function readTags(exifTool: ExifTool, file: string): Promise<FileTags> {
   if (!isAbsolute(file)) throw new Error(`ExifTool needs an absolute path, not ${file}`);
   const tags = (await exifTool.readRaw(file, { readArgs: [...READ_ARGS] })) as unknown as Record<string, unknown>;
+  // ExifTool names the file each answer is for. An answer that names another
+  // file (a tag can hold the text that marks the end of an answer) is refused.
+  const answered = tags["SourceFile"];
+  if (typeof answered !== "string" || !samePath(answered, resolve(file))) {
+    throw new Error(`ExifTool answered for another file (${String(answered)})`);
+  }
   const errors = tags["errors"];
   return {
     dateTimeOriginal: tags["EXIF:DateTimeOriginal"],

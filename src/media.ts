@@ -27,6 +27,16 @@ export function isHiddenName(name: string): boolean {
   return name.startsWith(".");
 }
 
+// Folders the system keeps at the root of a drive: Windows' index and recycle
+// bins (which hold deleted photos under their own extension), and the folder
+// fsck fills on Linux. Only the system can read some of them.
+const SYSTEM_FOLDERS = new Set(["system volume information", "$recycle.bin", "recycler", "lost+found"]);
+
+/** Is this one of the system's own folders, left alone like a hidden one? */
+export function isSystemName(name: string): boolean {
+  return SYSTEM_FOLDERS.has(name.toLowerCase());
+}
+
 /** How a file that isn't imported is counted in the summary. */
 export function otherKind(name: string): string {
   return extname(name).toLowerCase() || "(no extension)";

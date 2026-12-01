@@ -266,6 +266,14 @@ describe("names that aren't valid UTF-8", () => {
     expect(scan.badNames).toEqual([lookalike, `${lookalike}.jpg`]);
   });
 
+  it("leave a badly named library folder unread, so the scan goes on", async () => {
+    const lib = join(root, "lib");
+    await mkdir(named(lib, badBytes), { recursive: true });
+    await writeFile(Buffer.concat([named(lib, badBytes), Buffer.from(sep + "x.jpg")]), "1234567");
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(7)).toBeUndefined();
+  });
+
   it("are never walked into in the library either", async () => {
     const lib = join(root, "lib");
     await put(join(root, "outside", "private.jpg"), "1234567");
@@ -274,5 +282,62 @@ describe("names that aren't valid UTF-8", () => {
     const scan = await scanLibrary(lib, true);
     expect(scan.bySize.get(7)).toBeUndefined();
     expect(scan.names.isTaken([], lookalike)).toBe(true);
+  });
+});
+
+describe("system folders at the root of a drive", () => {
+  it("are left alone in the source, so deleted photos in the recycle bin are never imported", async () => {
+    const src = join(root, "src");
+    await put(join(src, "DCIM", "a.jpg"));
+    await put(join(src, "System Volume Information", "x.jpg"));
+    await put(join(src, "$RECYCLE.BIN", "S-1-5-21-1", "$RAB12CD.jpg"));
+    await put(join(src, "recycler", "y.jpg"));
+    await put(join(src, "lost+found", "z.jpg"));
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual([join("DCIM", "a.jpg")]);
+    expect(scan.hidden).toEqual(["$RECYCLE.BIN", "System Volume Information", "lost+found", "recycler"]);
+  });
+
+  it("are never read in the library", async () => {
+    const lib = join(root, "lib");
+    await put(join(lib, "System Volume Information", "x.jpg"), "1234567");
+    await put(join(lib, "lost+found", "y.jpg"), "1234567");
+    await put(join(lib, "2026", "11", "kept.jpg"), "1234567");
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(7)).toEqual([join(lib, "2026", "11", "kept.jpg")]);
+    expect(scan.names.isTaken([], "system volume information")).toBe(true);
+  });
+
+  it.runIf(!WINDOWS && !ROOT_USER)("don't stop a library scan when locked, as lost+found is", async () => {
+    const lib = join(root, "lib");
+    await put(join(lib, "lost+found", "y.jpg"));
+    await chmod(join(lib, "lost+found"), 0o000);
+    try {
+      await expect(scanLibrary(lib, true)).resolves.toMatchObject({ leftovers: [] });
+      expect((await walkSource(lib)).unreadable).toEqual([]);
+    } finally {
+      await chmod(join(lib, "lost+found"), 0o755);
+    }
+  });
+});
+
+describe.runIf(WINDOWS)("names Windows would read differently", () => {
+  // Windows drops a trailing dot or space when it opens a path, so ExifTool,
+  // which opens paths the Windows way, would read a different folder.
+  it("leaves a folder named with a trailing dot alone", async () => {
+    const src = join(root, "src");
+    await put(join(src, "ok.jpg"));
+    await mkdir(join(src, "dir."));
+    await writeFile(join(src, "dir.", "x.jpg"), "x");
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["ok.jpg"]);
+    expect(scan.badNames).toEqual(["dir."]);
+  });
+});
+
+describe.runIf(!WINDOWS)("the Linux test run", () => {
+  // The permission tests skip as root, which would hide them all.
+  it("runs as a user without root's powers", () => {
+    expect(ROOT_USER).toBe(false);
   });
 });

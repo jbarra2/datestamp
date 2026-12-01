@@ -60,7 +60,10 @@ describe("copyIntoLibrary", () => {
 
   it("keeps a modified time with more than millisecond precision to within a microsecond", async () => {
     const job = await sourceFile("fresh.jpg", "fresh photo");
+    // 2001-09-09 01:46:40.1234567 UTC: a time with a fraction of a millisecond.
+    await utimes(job.source, 1_000_000_000.1234567, 1_000_000_000.1234567);
     const source = await stat(job.source, { bigint: true });
+    expect(source.mtimeNs % 1_000_000n, "the source keeps a fraction of a millisecond").not.toBe(0n);
     const copied = await copyIntoLibrary(job, nothingTaken);
     const difference = (await stat(copied.path, { bigint: true })).mtimeNs - source.mtimeNs;
     expect(difference < 1000n && difference > -1000n, `off by ${difference} ns`).toBe(true);
