@@ -320,6 +320,17 @@ describe("datestamp import", () => {
       expect(await readFile(join(library, "2026", "11", "2026-11-25_142233.JPG"), "utf8")).toBe("someone else's photo");
     });
 
+    it("gives out suffixes in the same order on every system", async () => {
+      // As raw text, Windows' separator (\) sorts after "[" and Linux's (/) before it.
+      await put("x/photo.jpg", jpeg(1));
+      await put("x[1]/photo.jpg", jpeg(2));
+      const run = await datestamp(["import", source, library]);
+      expect(planLines(run.stdout)).toEqual([
+        line("copy", "x/photo.jpg", ` -> ${lib("unknown-date/photo.jpg")} (no date found)`),
+        line("copy", "x[1]/photo.jpg", ` -> ${lib("unknown-date/photo_1.jpg")} (no date found)`),
+      ]);
+    });
+
     it("keeps names apart that differ only in case, the same on every system", async () => {
       await put("IMG.JPG", jpeg(1));
       await put("sub/img.jpg", jpeg(2));
@@ -346,6 +357,21 @@ describe("datestamp import", () => {
       expect(run.stdout).toMatch(/Copied: +1\n(?:.*\n){3} {2}Errors: +2\n/);
       expect(run.stdout).toContain(`Errors:\n  empty.jpg: ExifTool couldn't read it: File is empty\n  fake.jpg:`);
       expect(Object.keys(await libraryFiles(library))).toEqual(["2026/11/2026-11-25_142233.jpg"]);
+    });
+
+    it.runIf(!WINDOWS && !ROOT_USER)("reports a source folder it can't read, copies the rest, and exits 1", async () => {
+      await put("good.jpg", jpeg(1), { "EXIF:DateTimeOriginal": "2026:11:25 14:22:33" });
+      await put("locked/hidden.jpg", jpeg(2));
+      await chmod(join(source, "locked"), 0o000);
+      try {
+        const run = await datestamp(["import", source, library, "--apply"]);
+        expect(run.code).toBe(1);
+        expect(run.stdout).toMatch(/ {2}Errors: +1\n/);
+        expect(run.stdout).toMatch(/Errors:\n {2}locked: couldn't read the folder: .*EACCES/);
+        expect(Object.keys(await libraryFiles(library))).toEqual(["2026/11/2026-11-25_142233.jpg"]);
+      } finally {
+        await chmod(join(source, "locked"), 0o755);
+      }
     });
 
     it("exits 1 for a dry run with errors too", async () => {

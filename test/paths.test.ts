@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkPaths, PathRefusal } from "../src/paths.ts";
+import { checkPaths, PathRefusal, pathNesting } from "../src/paths.ts";
 import { makeTempDir, removeTempDir } from "./temp.ts";
 
 const WINDOWS = process.platform === "win32";
@@ -35,6 +35,26 @@ async function refusal(sourceArg: string, libraryArg: string, cwd?: string): Pro
   expect(error).toBeInstanceOf(PathRefusal);
   return (error as PathRefusal).message;
 }
+
+describe("pathNesting, the paths as given", () => {
+  const base = join(sep === "\\" ? "C:\\" : "/", "photos", "export");
+  it.each([
+    [base, base, "same"],
+    [join(base, "library"), base, "inside"],
+    [join(base, "a", "b"), base, "inside"],
+    [join(base, ".."), base, undefined],
+    [`${base}-library`, base, undefined],
+    [join(base, "..", "..library"), base, undefined],
+    [base, join(base, "library"), undefined],
+  ])("%s in %s is %s", (inner, outer, expected) => {
+    expect(pathNesting(inner, outer)).toBe(expected);
+  });
+
+  it.runIf(WINDOWS)("ignores case on Windows", () => {
+    expect(pathNesting(join(base.toUpperCase(), "lib"), base)).toBe("inside");
+    expect(pathNesting(base.toUpperCase(), base)).toBe("same");
+  });
+});
 
 describe("accepted", () => {
   it("a library beside the source that doesn't exist yet", async () => {
