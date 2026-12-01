@@ -12,8 +12,9 @@ const TOP_FILES = ["package.json", "tsconfig.json", "tsconfig.build.json", "vite
 
 // Control characters other than tab, newline and carriage return; C1
 // controls; bidirectional marks, embeddings, overrides and isolates; line and
-// paragraph separators; and the byte order mark.
-const HIDDEN = /[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1f}\u{7f}-\u{9f}\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{2028}\u{2029}\u{feff}]/u;
+// paragraph separators; the byte order mark; and the Arabic letter mark, zero
+// width space, word joiner and invisible operators.
+const HIDDEN = /[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1f}\u{7f}-\u{9f}\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{2028}\u{2029}\u{feff}\u{61c}\u{200b}\u{2060}-\u{2064}]/u;
 
 function files(): string[] {
   const out = TOP_FILES.map((name) => join(ROOT, name));

@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isTempName, openForReading, scanLibrary, sha256Of, tempName, walkSource } from "../src/files.ts";
 import { makeTempDir, removeTempDir } from "./temp.ts";
@@ -235,9 +235,44 @@ describe("reading files", () => {
     await expect(openForReading(join(root, "pipe.jpg"))).rejects.toThrow(/isn't a regular file/);
   });
 
-  it.runIf(!WINDOWS)("refuses a link swapped in for the file", async () => {
+  it("refuses a link put in the file's place, on every system", async (context) => {
     await put(join(root, "target.jpg"), "data");
-    await symlink(join(root, "target.jpg"), join(root, "link.jpg"));
-    await expect(openForReading(join(root, "link.jpg"))).rejects.toThrow(/ELOOP|link/);
+    if (!(await canLinkFiles(root))) context.skip();
+    await symlink(join(root, "target.jpg"), join(root, "link.jpg"), "file");
+    await expect(openForReading(join(root, "link.jpg"))).rejects.toThrow(/link\.jpg isn't a regular file/);
+  });
+});
+
+describe("names that aren't valid UTF-8", () => {
+  // Node turns such a name into text with U+FFFD in place of the bad bytes,
+  // so it can print the same as another entry's name: here, a link out of
+  // the source. Windows names carry lone surrogates instead of bad bytes.
+  const badBytes = WINDOWS ? [0x61, 0xed, 0xa0, 0x80] : [0x61, 0xff];
+  const lookalike = WINDOWS ? "a\u{fffd}\u{fffd}\u{fffd}" : "a\u{fffd}";
+  const named = (folder: string, bytes: number[]): Buffer => Buffer.concat([Buffer.from(folder + sep), Buffer.from(bytes)]);
+
+  it("are left alone, so a link that prints the same is never followed", async () => {
+    const src = join(root, "src");
+    const outside = join(root, "outside");
+    await put(join(outside, "private.jpg"));
+    await put(join(src, "real.jpg"));
+    await mkdir(named(src, badBytes));
+    await writeFile(named(src, [...badBytes, 0x2e, 0x6a, 0x70, 0x67]), "x");
+    await symlink(outside, join(src, lookalike), "junction");
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["real.jpg"]);
+    expect(scan.links).toEqual([lookalike]);
+    expect(scan.badNames).toEqual([lookalike, `${lookalike}.jpg`]);
+  });
+
+  it("are never walked into in the library either", async () => {
+    const lib = join(root, "lib");
+    await put(join(root, "outside", "private.jpg"), "1234567");
+    await mkdir(named(lib, badBytes), { recursive: true });
+    await symlink(join(root, "outside"), join(lib, lookalike), "junction");
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(7)).toBeUndefined();
+    expect(scan.names.isTaken([], lookalike)).toBe(true);
   });
 });

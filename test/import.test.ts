@@ -1,6 +1,6 @@
 // datestamp import, run the way a user runs it: node dist/cli.js import ...
 // on synthetic photos and videos in temporary folders.
-import { execFile, type ExecFileException } from "node:child_process";
+import { execFile, execFileSync, type ExecFileException } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -350,12 +350,12 @@ describe("datestamp import", () => {
       const run = await datestamp(["import", source, library, "--apply"]);
       expect(run.code).toBe(1);
       expect(planLines(run.stdout)).toEqual([
-        line("error", "empty.jpg", ": ExifTool couldn't read it: File is empty"),
+        line("error", "empty.jpg", ": it's empty"),
         line("error", "fake.jpg", ": it isn't a photo or video (ExifTool reads it as text/plain)"),
         line("copied", "good.jpg", ` -> ${lib("2026/11/2026-11-25_142233.jpg")} (EXIF DateTimeOriginal)`),
       ]);
       expect(run.stdout).toMatch(/Copied: +1\n(?:.*\n){3} {2}Errors: +2\n/);
-      expect(run.stdout).toContain(`Errors:\n  empty.jpg: ExifTool couldn't read it: File is empty\n  fake.jpg:`);
+      expect(run.stdout).toContain(`Errors:\n  empty.jpg: it's empty\n  fake.jpg:`);
       expect(Object.keys(await libraryFiles(library))).toEqual(["2026/11/2026-11-25_142233.jpg"]);
     });
 
@@ -463,6 +463,33 @@ describe("datestamp import", () => {
       const run = await datestamp(["import", source, library, "--apply"]);
       expect(run.code).toBe(0);
       expect(planLines(run.stdout)).toEqual([line("copied", name, ` -> ${lib("2026/11/2026-11-25_142233.jpg")} (EXIF DateTimeOriginal)`)]);
+    });
+
+    it.runIf(!WINDOWS)("leaves a named pipe alone, without opening it", async () => {
+      await put("a.jpg", jpeg(1), { "EXIF:DateTimeOriginal": "2026:11:25 14:22:33" });
+      execFileSync("mkfifo", [join(source, "pipe.jpg")]);
+      const run = await datestamp(["import", source, library, "--apply"]);
+      expect(run.code).toBe(0);
+      expect(planLines(run.stdout)).toEqual([
+        line("copied", "a.jpg", ` -> ${lib("2026/11/2026-11-25_142233.jpg")} (EXIF DateTimeOriginal)`),
+        line("skipped", "pipe.jpg", " (not a regular file)"),
+      ]);
+      expect(run.stdout).toMatch(/\n {2}Left alone: +1 special file\n/);
+    });
+
+    it.runIf(!WINDOWS && !ROOT_USER)("says plainly when it can't check a folder, without a stack trace", async () => {
+      const locked = join(root, "locked");
+      await mkdir(join(locked, "export"), { recursive: true });
+      await chmod(locked, 0o000);
+      try {
+        const run = await datestamp(["import", join(locked, "export"), library]);
+        expect(run.code).toBe(1);
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toMatch(/^datestamp: couldn't check the folders: .*EACCES/);
+        expect(run.stderr).not.toMatch(/\n\s+at /);
+      } finally {
+        await chmod(locked, 0o755);
+      }
     });
 
     it.runIf(!WINDOWS && !ROOT_USER)("imports from a read-only source folder of read-only files", async () => {

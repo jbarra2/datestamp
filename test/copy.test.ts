@@ -3,9 +3,9 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, open, readdir, readFile, stat, symlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copyIntoLibrary, CopyError, libraryFolder, type CopyJob } from "../src/copy.ts";
+import { copyIntoLibrary, CopyError, isOutside, libraryFolder, type CopyJob } from "../src/copy.ts";
 import { makeTempDir, removeTempDir } from "./temp.ts";
 
 let root = "";
@@ -144,11 +144,41 @@ describe("copyIntoLibrary", () => {
   });
 });
 
+describe("isOutside", () => {
+  const lib = join(sep === "\\" ? "C:\\" : "/", "photos", "library");
+  it.each([
+    [join(lib, "2026"), false],
+    [join(lib, "2026", "11"), false],
+    [lib, true],
+    [join(lib, ".."), true],
+    [join(lib, "..", "elsewhere"), true],
+    [`${lib}-old`, true],
+  ])("%s is outside: %s", (folder, expected) => {
+    expect(isOutside(lib, folder)).toBe(expected);
+  });
+
+  it.runIf(sep === "\\")("counts another drive as outside", () => {
+    expect(isOutside("C:\\photos\\library", "D:\\photos\\library\\2026")).toBe(true);
+  });
+});
+
 describe("libraryFolder", () => {
   it("creates the year and month folders and gives their real path", async () => {
     const made = await libraryFolder(library, ["2027", "01"]);
     expect(made).toBe(join(library, "2027", "01"));
     expect((await stat(made)).isDirectory()).toBe(true);
+  });
+
+  it("refuses a folder that leads to the library's parent, before creating anything there", async () => {
+    await symlink(root, join(library, "2030"), "junction");
+    await expect(libraryFolder(library, ["2030", "01"])).rejects.toThrow(/leads outside the library/);
+    expect(existsSync(join(root, "01"))).toBe(false);
+  });
+
+  it("refuses a folder that leads back to the library itself", async () => {
+    await symlink(library, join(library, "2030"), "junction");
+    await expect(libraryFolder(library, ["2030", "01"])).rejects.toThrow(/leads outside the library/);
+    expect(existsSync(join(library, "01"))).toBe(false);
   });
 
   it("refuses a folder that leads outside the library through a link, and writes nothing there", async () => {

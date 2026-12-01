@@ -151,11 +151,16 @@ describe("printable", () => {
     ["bom\ufeff.jpg", "bom\\u{feff}.jpg"],
     ["lone\ud800.jpg", "lone\\u{d800}.jpg"],
     ["lone\udc00.jpg", "lone\\u{dc00}.jpg"],
+    ["arabic\u{61c}mark.jpg", "arabic\\u{61c}mark.jpg"],
+    ["zero\u{200b}width.jpg", "zero\\u{200b}width.jpg"],
+    ["word\u{2060}joiner.jpg", "word\\u{2060}joiner.jpg"],
+    ["invisible\u{2064}plus.jpg", "invisible\\u{2064}plus.jpg"],
   ])("escapes the control characters in %j", (raw, expected) => {
     expect(printable(raw)).toBe(expected);
   });
 
-  it("keeps a proper surrogate pair", () => {
+  it("keeps a proper surrogate pair, and the joiner inside an emoji", () => {
     expect(printable("smile😀.jpg")).toBe("smile😀.jpg");
+    expect(printable("family\u{1f468}\u{200d}\u{1f469}.jpg")).toBe("family\u{1f468}\u{200d}\u{1f469}.jpg");
   });
 });

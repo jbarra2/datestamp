@@ -43,18 +43,18 @@ describe.each(MACHINE_ZONES)("with the machine in %s", (machineZone, localHour) 
 
   describe("parseMetadataDate", () => {
     it.each([
-      ["2026:11:25 14:22:33", clock(2026, 11, 25, 14, 22, 33), false],
-      ["2026:11:25 14:22:33.123", clock(2026, 11, 25, 14, 22, 33), false],
-      ["2026:11:25 14:22:33-08:00", clock(2026, 11, 25, 14, 22, 33), true],
-      ["2026:11:25 14:22:33+0530", clock(2026, 11, 25, 14, 22, 33), true],
-      ["2026:11:25 14:22:33Z", clock(2026, 11, 25, 14, 22, 33), true],
-      ["2026-11-25 14:22:33", clock(2026, 11, 25, 14, 22, 33), false],
-      ["2026-11-25T14:22:33", clock(2026, 11, 25, 14, 22, 33), false],
-      ["  2026:11:25 14:22:33  ", clock(2026, 11, 25, 14, 22, 33), false],
-      ["2024:02:29 23:59:59", clock(2024, 2, 29, 23, 59, 59), false],
-      ["1900:01:01 00:00:01", clock(1900, 1, 1, 0, 0, 1), false],
-    ])("reads %j", (raw, expected, zoned) => {
-      expect(parseMetadataDate(raw)).toEqual({ clock: expected, zoned });
+      ["2026:11:25 14:22:33", clock(2026, 11, 25, 14, 22, 33), undefined],
+      ["2026:11:25 14:22:33.123", clock(2026, 11, 25, 14, 22, 33), undefined],
+      ["2026:11:25 14:22:33-08:00", clock(2026, 11, 25, 14, 22, 33), -480],
+      ["2026:11:25 14:22:33+0530", clock(2026, 11, 25, 14, 22, 33), 330],
+      ["2026:11:25 14:22:33Z", clock(2026, 11, 25, 14, 22, 33), "Z"],
+      ["2026-11-25 14:22:33", clock(2026, 11, 25, 14, 22, 33), undefined],
+      ["2026-11-25T14:22:33", clock(2026, 11, 25, 14, 22, 33), undefined],
+      ["  2026:11:25 14:22:33  ", clock(2026, 11, 25, 14, 22, 33), undefined],
+      ["2024:02:29 23:59:59", clock(2024, 2, 29, 23, 59, 59), undefined],
+      ["1900:01:01 00:00:01", clock(1900, 1, 1, 0, 0, 1), undefined],
+    ])("reads %j", (raw, expected, zone) => {
+      expect(parseMetadataDate(raw)).toEqual({ clock: expected, zone });
     });
 
     it.each([
@@ -80,6 +80,9 @@ describe.each(MACHINE_ZONES)("with the machine in %s", (machineZone, localHour) 
       "20261:11:25 14:22:33",
       "2026:11:25 14:22:33.",
       "2026:11:25 14:22:33+8",
+      "2026:11:25 14:22:33+15:00",
+      "2026:11:25 14:22:33+08:60",
+      "2026:11:25 14:22:33-14:30",
       `2026:11:25 14:22:33${" ".repeat(60)}`,
       "２０２６:11:25 14:22:33",
     ])("refuses %j", (raw) => {
@@ -198,11 +201,42 @@ describe.each(MACHINE_ZONES)("with the machine in %s", (machineZone, localHour) 
       });
     });
 
-    it("keeps a QuickTime CreateDate that carries its own time zone as written", () => {
+    // ExifTool prints a CR3's CreateDate in the computer's own zone, with its
+    // offset. The offset fixes the moment; --tz decides the name.
+    it("converts a QuickTime CreateDate that carries an offset from that moment to the --tz zone", () => {
       expect(chooseDate({ quickTimeCreateDate: "2026:11:25 14:22:33-08:00" }, NAMED, "Asia/Tokyo")).toEqual({
         kind: "metadata",
-        clock: clock(2026, 11, 25, 14, 22, 33),
+        clock: clock(2026, 11, 26, 7, 22, 33),
         source: "QuickTime CreateDate",
+        fromUtc: true,
+      });
+      expect(chooseDate({ quickTimeCreateDate: "2026:11:26 07:22:33+09:00" }, NAMED, LA)).toMatchObject({
+        clock: clock(2026, 11, 25, 14, 22, 33),
+      });
+      expect(chooseDate({ quickTimeCreateDate: "2026:11:25 22:22:33Z" }, NAMED, LA)).toMatchObject({
+        clock: clock(2026, 11, 25, 14, 22, 33),
+        fromUtc: true,
+      });
+    });
+
+    it("converts Apple's CreationDate when it is marked UTC (Z), but keeps a real offset as written", () => {
+      expect(chooseDate({ quickTimeCreationDate: "2026:11:25 22:22:33Z" }, NAMED, LA)).toEqual({
+        kind: "metadata",
+        clock: clock(2026, 11, 25, 14, 22, 33),
+        source: "QuickTime CreationDate",
+        fromUtc: true,
+      });
+      expect(chooseDate({ quickTimeCreationDate: "2026:11:25 22:22:33+00:00" }, NAMED, LA)).toEqual({
+        kind: "metadata",
+        clock: clock(2026, 11, 25, 22, 22, 33),
+        source: "QuickTime CreationDate",
+        fromUtc: false,
+      });
+    });
+
+    it("keeps an EXIF date as written, whatever zone it carries", () => {
+      expect(chooseDate({ dateTimeOriginal: "2026:11:25 22:22:33Z" }, NAMED, LA)).toMatchObject({
+        clock: clock(2026, 11, 25, 22, 22, 33),
         fromUtc: false,
       });
     });

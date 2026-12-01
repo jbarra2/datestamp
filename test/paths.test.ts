@@ -54,6 +54,13 @@ describe("pathNesting, the paths as given", () => {
     expect(pathNesting(join(base.toUpperCase(), "lib"), base)).toBe("inside");
     expect(pathNesting(base.toUpperCase(), base)).toBe("same");
   });
+
+  // An SD card on one drive and the library on another.
+  it.runIf(WINDOWS)("never nests folders on different drives", () => {
+    expect(pathNesting("D:\\photos\\library", "C:\\photos\\export")).toBeUndefined();
+    expect(pathNesting("C:\\photos\\export", "D:\\photos\\library")).toBeUndefined();
+    expect(pathNesting("D:\\", "C:\\")).toBeUndefined();
+  });
 });
 
 describe("accepted", () => {
@@ -112,6 +119,11 @@ describe("refused", () => {
   it("a library under a file", async () => {
     await writeFile(join(root, "file"), "x");
     expect(await refusal(source, join(root, "file", "library"))).toMatch(/library isn't a folder/);
+  });
+
+  it("a source under a file", async () => {
+    await writeFile(join(root, "file.jpg"), "x");
+    expect(await refusal(join(root, "file.jpg", "sub"), join(root, "library"))).toMatch(/source folder doesn't exist/);
   });
 
   it("an empty library path", async () => {
@@ -201,7 +213,7 @@ describe("refused", () => {
   });
 
   // An 8.3 short name (like EXPORT~1) names the same folder as its long name.
-  it.runIf(WINDOWS)("a library named by the source's short name, on Windows", async () => {
+  it.runIf(WINDOWS)("a library named by the source's short name, on Windows", async (context) => {
     const long = join(root, "a long folder name");
     await mkdir(long);
     // cmd reads its own quotes, so the command goes to it as written.
@@ -209,7 +221,7 @@ describe("refused", () => {
       encoding: "utf8",
       windowsVerbatimArguments: true,
     }).stdout.trim();
-    if (short.toLowerCase() === long.toLowerCase()) return; // 8.3 names are off on this disk
+    if (short.toLowerCase() === long.toLowerCase()) context.skip(); // 8.3 names are off on this disk
     expect(await refusal(long, join(short, "library"))).toMatch(/library is inside the source/);
   });
 });

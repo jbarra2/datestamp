@@ -57,7 +57,8 @@ function asCopyError(error: unknown): CopyError {
   return new CopyError(messageOf(error));
 }
 
-function outside(realLibrary: string, realFolder: string): boolean {
+/** Is `realFolder` anywhere but strictly inside `realLibrary`? Another drive counts as outside. */
+export function isOutside(realLibrary: string, realFolder: string): boolean {
   const rel = relative(realLibrary, realFolder);
   return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
@@ -76,7 +77,7 @@ export async function libraryFolder(library: string, segments: readonly string[]
       if (codeOf(error) !== "EEXIST") throw error;
     });
     current = await realpath(next);
-    if (outside(realLibrary, current)) {
+    if (isOutside(realLibrary, current)) {
       throw new CopyError(`the library folder ${join(library, ...segments)} leads outside the library`);
     }
   }

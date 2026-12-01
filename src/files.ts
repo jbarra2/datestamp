@@ -1,6 +1,6 @@
 // Walking the source and the library, and reading files without changing them.
 import { createHash, randomBytes } from "node:crypto";
-import { constants, type Dirent, type Stats } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { isHiddenName, isMediaName, otherKind } from "./media.js";
@@ -26,6 +26,8 @@ export interface SourceScan {
   links: string[];
   /** Named pipes, sockets and devices, never opened. */
   special: string[];
+  /** Entries whose names aren't valid UTF-8, left alone. Shown with U+FFFD. */
+  badNames: string[];
   /** Folders that couldn't be listed. */
   unreadable: { relative: string; message: string }[];
 }
@@ -39,35 +41,103 @@ function byText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+type Kind = "folder" | "file" | "link" | "special";
+
+interface Listed {
+  name: string;
+  /** "bad" when the name isn't valid UTF-8; `name` then has U+FFFD in it. */
+  kind: Kind | "bad";
+}
+
+function kindOf(info: Stats): Kind {
+  if (info.isSymbolicLink()) return "link";
+  if (info.isDirectory()) return "folder";
+  if (info.isFile()) return "file";
+  return "special";
+}
+
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const LOOSE_UTF8 = new TextDecoder("utf-8");
+
+/**
+ * Lists a folder. Each name is read as raw bytes and must be valid UTF-8:
+ * otherwise Node would show it with U+FFFD, and that text could name a
+ * different entry, so such an entry is only ever reported, never opened. An
+ * entry the listing calls a link is checked with lstat, since Windows lists
+ * every reparse point as a link, including OneDrive and iCloud files.
+ */
+async function listFolder(path: string): Promise<Listed[]> {
+  const listed: Listed[] = [];
+  for (const entry of await readdir(path, { withFileTypes: true, encoding: "buffer" })) {
+    let name: string;
+    try {
+      name = STRICT_UTF8.decode(entry.name);
+    } catch {
+      listed.push({ name: LOOSE_UTF8.decode(entry.name), kind: "bad" });
+      continue;
+    }
+    let kind: Kind = entry.isSymbolicLink() ? "link" : entry.isDirectory() ? "folder" : entry.isFile() ? "file" : "special";
+    if (kind === "link") kind = await lstat(join(path, name)).then(kindOf, () => "special" as const);
+    listed.push({ name, kind });
+  }
+  return listed;
+}
+
+/**
+ * What a folder found in a listing is now, checked just before it is listed:
+ * a listing can be wrong, or out of date. Only a real folder is listed.
+ */
+async function stillAFolder(path: string): Promise<Kind> {
+  return kindOf(await lstat(path));
+}
+
 /**
  * Lists the photos and videos under `root`, sorted by path. Links are listed
  * but never followed, so the walk stays inside the source.
  */
 export async function walkSource(root: string): Promise<SourceScan> {
-  const scan: SourceScan = { media: [], others: new Map(), hidden: [], links: [], special: [], unreadable: [] };
+  const scan: SourceScan = {
+    media: [],
+    others: new Map(),
+    hidden: [],
+    links: [],
+    special: [],
+    badNames: [],
+    unreadable: [],
+  };
   const folders = [""];
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-    let entries: Dirent[];
+    let entries: Listed[];
     try {
-      entries = await readdir(join(root, folder), { withFileTypes: true });
+      if (folder !== "") {
+        const kind = await stillAFolder(join(root, folder));
+        if (kind === "link") {
+          scan.links.push(folder);
+          continue;
+        }
+        if (kind !== "folder") throw new Error("it isn't a folder any more");
+      }
+      entries = await listFolder(join(root, folder));
     } catch (error) {
       scan.unreadable.push({ relative: folder, message: messageOf(error) });
       continue;
     }
-    for (const entry of entries) {
-      const relative = folder === "" ? entry.name : join(folder, entry.name);
-      if (isHiddenName(entry.name)) scan.hidden.push(relative);
-      else if (entry.isSymbolicLink()) scan.links.push(relative);
-      else if (entry.isDirectory()) folders.push(relative);
-      else if (!entry.isFile()) scan.special.push(relative);
-      else if (isMediaName(entry.name)) scan.media.push({ path: join(root, relative), relative, name: entry.name });
-      else scan.others.set(otherKind(entry.name), (scan.others.get(otherKind(entry.name)) ?? 0) + 1);
+    for (const { name, kind } of entries) {
+      const relative = folder === "" ? name : join(folder, name);
+      if (kind === "bad") scan.badNames.push(relative);
+      else if (isHiddenName(name)) scan.hidden.push(relative);
+      else if (kind === "link") scan.links.push(relative);
+      else if (kind === "folder") folders.push(relative);
+      else if (kind === "special") scan.special.push(relative);
+      else if (isMediaName(name)) scan.media.push({ path: join(root, relative), relative, name });
+      else scan.others.set(otherKind(name), (scan.others.get(otherKind(name)) ?? 0) + 1);
     }
   }
   scan.media.sort((a, b) => byText(a.relative, b.relative));
   scan.hidden.sort(byText);
   scan.links.sort(byText);
   scan.special.sort(byText);
+  scan.badNames.sort(byText);
   scan.unreadable.sort((a, b) => byText(a.relative, b.relative));
   return scan;
 }
@@ -104,22 +174,19 @@ export async function scanLibrary(root: string, exists: boolean): Promise<Librar
   const folders: string[][] = [[]];
   for (let segments = folders.pop(); segments !== undefined; segments = folders.pop()) {
     const folder = join(root, ...segments);
-    let entries: Dirent[];
+    let entries: Listed[];
     try {
-      entries = await readdir(folder, { withFileTypes: true });
+      if (segments.length > 0 && (await stillAFolder(folder)) !== "folder") continue;
+      entries = await listFolder(folder);
     } catch (error) {
       throw new Error(`couldn't read the library folder ${folder}: ${messageOf(error)}`);
     }
-    for (const entry of entries) {
-      // A link is neither a folder nor a file here, so it is never followed.
-      scan.names.take(segments, entry.name);
-      if (entry.isDirectory()) {
-        folders.push([...segments, entry.name]);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      const path = join(folder, entry.name);
-      if (isTempName(entry.name)) {
+    for (const { name, kind } of entries) {
+      scan.names.take(segments, name);
+      if (kind === "folder") folders.push([...segments, name]);
+      if (kind !== "file") continue;
+      const path = join(folder, name);
+      if (isTempName(name)) {
         scan.leftovers.push(path);
         continue;
       }
@@ -137,13 +204,21 @@ export async function scanLibrary(root: string, exists: boolean): Promise<Librar
 // O_NONBLOCK never waits on a named pipe, where the system has them.
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
-/** Opens a regular file for reading only. Anything else is refused and closed. */
+/**
+ * Opens a regular file for reading only. The path must name a regular file
+ * itself, not a link, and the file opened must be the one lstat saw: the
+ * same device and file ID. Anything else is refused and closed.
+ */
 export async function openForReading(path: string): Promise<{ handle: FileHandle; stats: Stats }> {
+  const seen = await lstat(path, { bigint: true });
+  if (!seen.isFile()) throw new Error(`${path} isn't a regular file`);
   const handle = await open(path, READ_FLAGS);
   try {
-    const stats = await handle.stat();
-    if (!stats.isFile()) throw new Error(`${path} isn't a regular file`);
-    return { handle, stats };
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) {
+      throw new Error(`${path} changed while it was being opened`);
+    }
+    return { handle, stats: await handle.stat() };
   } catch (error) {
     await handle.close();
     throw error;

@@ -82,17 +82,21 @@ function isEpochPlaceholder(c: WallClock): boolean {
 // ExifTool prints dates as "YYYY:MM:DD HH:MM:SS", sometimes with fractional
 // seconds and a time zone. Some files use "-" in the date part or a "T".
 const METADATA_DATE =
-  /^(\d{4})([:-])(\d{2})\2(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})?$/;
+  /^(\d{4})([:-])(\d{2})\2(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:(Z)|([+-])(\d{2}):?(\d{2}))?$/;
+
+/** The zone written after a date: "Z" for UTC, or an offset from UTC in minutes. */
+export type WrittenZone = "Z" | number | undefined;
 
 /**
  * Parses a date ExifTool read from metadata. Anything that isn't a complete,
- * real date and time is refused, so a zeroed or junk date never names a file.
+ * real date and time, with a real offset if it has one, is refused, so a
+ * zeroed or junk date never names a file.
  */
-export function parseMetadataDate(raw: unknown): { clock: WallClock; zoned: boolean } | undefined {
+export function parseMetadataDate(raw: unknown): { clock: WallClock; zone: WrittenZone } | undefined {
   if (typeof raw !== "string" || raw.length > 64) return undefined;
   const match = METADATA_DATE.exec(raw.trim());
   if (match === null) return undefined;
-  const [, y, , mo, d, h, mi, s, zone] = match;
+  const [, y, , mo, d, h, mi, s, zulu, sign, offsetHours, offsetMinutes] = match;
   const clock: WallClock = {
     year: Number(y),
     month: Number(mo),
@@ -102,7 +106,29 @@ export function parseMetadataDate(raw: unknown): { clock: WallClock; zoned: bool
     second: Number(s),
   };
   if (!isValidClock(clock) || isEpochPlaceholder(clock)) return undefined;
-  return { clock, zoned: zone !== undefined };
+  let zone: WrittenZone;
+  if (zulu !== undefined) zone = "Z";
+  else if (sign !== undefined) {
+    const minutes = Number(offsetHours) * 60 + Number(offsetMinutes);
+    if (Number(offsetMinutes) > 59 || minutes > 14 * 60) return undefined;
+    zone = sign === "-" ? -minutes : minutes;
+  }
+  return { clock, zone };
+}
+
+/** The UTC clock for a clock written with `offsetMinutes` from UTC. */
+function toUtc(clock: WallClock, offsetMinutes: number): WallClock {
+  const at = new Date(
+    Date.UTC(clock.year, clock.month - 1, clock.day, clock.hour, clock.minute, clock.second) - offsetMinutes * 60_000,
+  );
+  return {
+    year: at.getUTCFullYear(),
+    month: at.getUTCMonth() + 1,
+    day: at.getUTCDate(),
+    hour: at.getUTCHours(),
+    minute: at.getUTCMinutes(),
+    second: at.getUTCSeconds(),
+  };
 }
 
 /** Is `zone` a time zone this Node.js knows (like America/Los_Angeles)? */
@@ -194,27 +220,36 @@ export function dateFromFilename(fileName: string, zone: string): FilenameDate |
  * Picks the date a file was taken, in this order:
  * 1. EXIF DateTimeOriginal, then EXIF CreateDate, as written: the local time
  *    the photo was taken.
- * 2. Apple's QuickTime CreationDate, which carries its own time zone, as
- *    written. Then the QuickTime CreateDate, which is UTC by the spec,
- *    converted to `zone`.
- * 3. A date in the file name (a fallback).
- * 4. Nothing reliable: unknown. The file's modified time is never used.
+ * 2. Apple's QuickTime CreationDate, which carries the local offset where
+ *    the video was taken, as written. Marked UTC (Z), it is converted to
+ *    `zone` instead.
+ * 3. The QuickTime CreateDate, a moment in time, converted to `zone`. It is
+ *    UTC by the spec; when ExifTool prints it with an offset (it does for
+ *    Canon CR3, using the computer's own zone), the offset says which moment.
+ * 4. A date in the file name (a fallback).
+ * 5. Nothing reliable: unknown. The file's modified time is never used.
  */
 export function chooseDate(tags: DateTags, fileName: string, zone: string): DateChoice {
-  const local: [unknown, MetadataSource][] = [
+  const exif: [unknown, MetadataSource][] = [
     [tags.dateTimeOriginal, "EXIF DateTimeOriginal"],
     [tags.createDate, "EXIF CreateDate"],
-    [tags.quickTimeCreationDate, "QuickTime CreationDate"],
   ];
-  for (const [raw, source] of local) {
+  for (const [raw, source] of exif) {
     const parsed = parseMetadataDate(raw);
     if (parsed !== undefined) return { kind: "metadata", clock: parsed.clock, source, fromUtc: false };
   }
+  const apple = parseMetadataDate(tags.quickTimeCreationDate);
+  if (apple !== undefined) {
+    if (apple.zone === "Z") {
+      return { kind: "metadata", clock: utcToZone(apple.clock, zone), source: "QuickTime CreationDate", fromUtc: true };
+    }
+    return { kind: "metadata", clock: apple.clock, source: "QuickTime CreationDate", fromUtc: false };
+  }
   const quickTime = parseMetadataDate(tags.quickTimeCreateDate);
   if (quickTime !== undefined) {
-    // A QuickTime CreateDate that carries a time zone is already local time.
-    const clock = quickTime.zoned ? quickTime.clock : utcToZone(quickTime.clock, zone);
-    return { kind: "metadata", clock, source: "QuickTime CreateDate", fromUtc: !quickTime.zoned };
+    const offset = typeof quickTime.zone === "number" ? quickTime.zone : 0;
+    const clock = utcToZone(toUtc(quickTime.clock, offset), zone);
+    return { kind: "metadata", clock, source: "QuickTime CreateDate", fromUtc: true };
   }
   return dateFromFilename(fileName, zone) ?? { kind: "unknown" };
 }

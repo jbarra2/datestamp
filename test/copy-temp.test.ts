@@ -46,4 +46,6 @@ it("never writes into a file that already has the temporary name it drew", async
   );
   expect(await readFile(join(folder, taken), "utf8")).toBe("not ours");
   expect(await readFile(copied.path, "utf8")).toBe("photo bytes");
+  // Both names were drawn, so the copy really used the stand-in.
+  expect(drawn.names).toEqual([]);
 });

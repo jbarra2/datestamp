@@ -107,6 +107,8 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
     } catch (e) {
       return error(`couldn't read it: ${messageOf(e)}`);
     }
+    // An empty file is never a photo, and must not match an empty library file.
+    if (hashed.size === 0) return error("it's empty");
     try {
       const inLibrary = await content.find(hashed.size, hashed.sha256);
       if (inLibrary !== undefined) {
@@ -143,6 +145,9 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
   for (const file of [...scan.media].sort(byPath)) entries.push(await planFile(file));
   for (const link of scan.links) entries.push({ kind: "skipped", relative: link, reason: "a link, not followed" });
   for (const odd of scan.special) entries.push({ kind: "skipped", relative: odd, reason: "not a regular file" });
+  for (const bad of scan.badNames) {
+    entries.push({ kind: "error", relative: bad, message: "its name isn't valid UTF-8, so it was left alone" });
+  }
   entries.sort(byPath);
 
   return {
@@ -162,18 +167,27 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
  */
 export async function applyPlan(plan: Plan): Promise<Entry[]> {
   const { paths } = plan;
+  // Check the folders again before anything is created, since they can change
+  // while a big plan is made, and again once the library exists.
+  await checkPaths(paths.source, paths.library);
   await mkdir(paths.library, { recursive: true });
-  // The library exists now, so check it again by its real folder.
   await checkPaths(paths.source, paths.library);
 
   const results: Entry[] = [];
+  const failed = new Set<string>();
   let diskFull = false;
   for (const entry of plan.entries) {
+    if (entry.kind === "duplicate" && "source" in entry.sameAs && failed.has(entry.sameAs.source)) {
+      const message = `not copied: it's the same as ${entry.sameAs.source}, whose copy failed`;
+      results.push({ kind: "error", relative: entry.relative, message });
+      continue;
+    }
     if (entry.kind !== "copy") {
       results.push(entry);
       continue;
     }
     if (diskFull) {
+      failed.add(entry.relative);
       results.push({ kind: "error", relative: entry.relative, message: "not copied: the disk is full" });
       continue;
     }
@@ -189,6 +203,7 @@ export async function applyPlan(plan: Plan): Promise<Entry[]> {
       results.push({ ...entry, target: { folder, name: copied.name }, warnings: copied.warnings });
     } catch (error) {
       if (error instanceof CopyError && error.diskFull) diskFull = true;
+      failed.add(entry.relative);
       results.push({ kind: "error", relative: entry.relative, message: `couldn't copy: ${messageOf(error)}` });
     }
   }
@@ -222,7 +237,7 @@ export async function runImport(sourceArg: string, libraryArg: string, options: 
     paths = await checkPaths(sourceArg, libraryArg);
   } catch (error) {
     if (error instanceof PathRefusal) return fail(error.message);
-    throw error;
+    return fail(`couldn't check the folders: ${messageOf(error)}`);
   }
 
   const exifTool = startExifTool();

@@ -61,6 +61,7 @@ describe("a disk without hard links (FAT, exFAT, some shares)", () => {
       expect(copied.name).toBe("2026-11-25_142233.jpg");
       expect(await readFile(copied.path, "utf8")).toBe("photo bytes");
       expect(await readdir(folder)).toEqual(["2026-11-25_142233.jpg"]);
+      expect(copied.warnings).toEqual([]);
     },
   );
 
@@ -70,6 +71,7 @@ describe("a disk without hard links (FAT, exFAT, some shares)", () => {
     const copied = await copyIntoLibrary(await job(), () => false);
     expect(copied.name).toBe("2026-11-25_142233_1.jpg");
     expect(await readFile(join(folder, "2026-11-25_142233.jpg"), "utf8")).toBe("someone else's photo");
+    expect(copied.warnings).toEqual([]);
   });
 
   it("gives up on any other link error, and removes its temporary file", async () => {
