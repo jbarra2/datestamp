@@ -21,7 +21,7 @@ The full brief is `PLAN.md`, a local file git doesn't track. Read it at the star
 4. **Dry run is the default.** Only `--apply` writes anything.
 5. **Copy safely.** Write to a temporary name in the library, check its SHA-256 against the source, flush it to disk (`fsync` the file and its folder), then rename it into place. If the check fails, remove only that temporary file, leave the source alone and report the error.
 6. **Refuse bad paths.** A library that is the source or inside it, or the reverse, exits with an error before anything is done.
-7. **No network.** The tool never uploads anything.
+7. **No network.** The tool never uploads anything, and the code in `src/` never starts another program itself. `test/no-network.test.ts` scans `src/` for both.
 8. **No real photos or videos in the repo.** They can carry GPS location and other people's faces.
    - Tests use small synthetic files with made-up metadata in `test/fixtures/`, the only place the hooks allow a photo or video.
    - `samples/` holds real exports for trying the tool by hand. It's git-ignored, blocked by the hooks, and Claude Code is denied reading or editing it. Never try to open real photos: the owner runs the tool on them and reports the summary.
@@ -37,14 +37,24 @@ In this order, recording which source was used:
 
 ## Stack
 
-- TypeScript on the current Node.js LTS.
+- TypeScript on Node.js 24 or newer (`engines` is `>=24`), tested on Node 24 on Windows and Node 26 on Linux. Node's types come from the 24 line, so nothing newer slips in.
 - `exiftool-vendored` for photo and video metadata, `commander` for the CLI and its subcommands, Node's `crypto` with streams for SHA-256 (big videos are never loaded into memory), and `vitest` for tests.
-- Ask before adding any other dependency.
+- Start ExifTool only through `startExifTool()` in `src/exiftool.ts`. It turns ExifTool's config file off, so a `.ExifTool_config` file in a folder of photos can't run code. A test refuses any other use of `exiftool-vendored` in `src/`, including its ready-made `exiftool` instance.
+- Ask before adding any other dependency. `.npmrc` skips package versions under 14 days old, never runs dependencies' install scripts, takes every package from the registry (none from git, a URL, a tarball or a folder) and saves exact versions. `test/project-settings.test.ts` pins those rules, the dependency list, the scripts and the TypeScript settings, so changing any of them also changes that test.
 - Windows and Linux both: build every path with Node's `path` module, never a hard-coded `\` or `/`. Date tests must give the same results with `TZ=UTC` and `TZ=America/Los_Angeles`.
 
 ## Run and test
 
-- The TypeScript project isn't set up yet. Its install, build and test commands go here when it is.
+- `npm ci` installs exactly what `package-lock.json` lists, under the `.npmrc` rules.
+- `npm run verify` is the single check: typecheck, build, then every test. Run it before each commit.
+- `npm test` runs the tests. Vitest's global setup (`test/global-setup.ts`) builds `dist/` first, so the command tests always run the current source. `npm run build` builds on its own, and `node dist/cli.js --help` runs the built command.
+- Start Vitest through `npm test` (it goes through `scripts/vitest.mjs`), not `npx vitest`: on Windows, a terminal that starts in `c:\...` with a lower-case drive letter makes Vitest 5.1 load twice and fail every file.
+- Linux, until CI does it: run the same check in a throwaway container. It sends only the files git would track:
+
+  ```
+  git ls-files -co --exclude-standard -z | tar --null -T - -cf - | MSYS_NO_PATHCONV=1 docker run --rm -i -u node -w /home/node node:26-trixie sh -c 'mkdir app && tar -xf - -C app && cd app && npm ci && npm run verify'
+  ```
+
 - `sh .githooks/test.sh` tests the git hooks in throwaway repositories. Run it after any change to `.githooks/`. Its `real-gitleaks` section needs gitleaks installed, and skips without it.
 - A piece of work is done when the tests pass and the owner has done a dry run on a real export in `samples/` and shared the summary.
 
