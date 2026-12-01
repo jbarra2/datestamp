@@ -30,16 +30,23 @@ The full brief is `PLAN.md`, a local file git doesn't track. Read it at the star
 
 In this order, recording which source was used:
 
-1. **Photo metadata:** EXIF `DateTimeOriginal`, then `CreateDate`. They have no time zone, so treat them as the local time the photo was taken, unless `OffsetTimeOriginal` is present.
-2. **Video metadata:** QuickTime/MP4 creation dates. The spec stores them in UTC, but some devices write local time, and Apple adds a creation date with a time zone. Convert a UTC-only date with `--tz` (default `America/Los_Angeles`), never the machine's own time zone, so every machine names the same video the same way.
-3. **Filename patterns**, recorded as a fallback: `PXL_20261125_142233123`, `IMG_20261125_142233`, `20261125_142233`, `Screenshot_20261125-142233`, and `IMG-20261125-WA0001` (date only).
+1. **Photo metadata:** EXIF `DateTimeOriginal`, then `CreateDate`. They have no time zone: the name is the local time the photo was taken, as written. `OffsetTimeOriginal`, when present, only says which zone that was, so it doesn't change the name.
+2. **Video metadata:** Apple's QuickTime `CreationDate` carries the local offset where the video was taken, and is used as written (one marked `Z` is UTC and converted). Then the QuickTime `CreateDate`, a moment in UTC by the spec, converted with `--tz` (default `America/Los_Angeles`), never the machine's own time zone, so every machine names the same video the same way. ExifTool prints a Canon CR3's `CreateDate` in the computer's own zone with its offset; the offset only fixes the moment, and `--tz` still decides the name.
+3. **Filename patterns**, recorded as a fallback: `PXL_20261125_142233123`, `IMG_20261125_142233` (and `VID_`), `20261125_142233`, `Screenshot_20261125-142233`, and `IMG-20261125-WA0001` (and `VID-`, date only). Pixel's `PXL_` names are UTC, so they're converted with `--tz` like video dates. A date-only file goes to `YYYY/MM/YYYY-MM-DD_<original name>`.
 4. **Nothing reliable:** don't guess from the file's modified time. The file goes to `LIBRARY/unknown-date/` with its original name and is listed in the summary.
+
+## What import reads
+
+- Photos (including camera raw) and QuickTime-family videos, by extension (`src/media.ts`). Anything else is left alone and counted. ExifTool's MIME type must say image or video, or the file is an error and isn't copied.
+- Hidden files and folders, the system's folders at a drive root (`System Volume Information`, `$RECYCLE.BIN`, `RECYCLER`, `lost+found`), links and special files are never read or followed. Every folder walked and every file imported must really resolve inside the source; a name that isn't valid UTF-8 (or, on Windows, ends in a dot or a space) is reported and left alone.
+- The plan runs in path order with `/` separators, and names compare without case, so suffixes come out the same on Windows and Linux.
 
 ## Stack
 
 - TypeScript on Node.js 24 or newer (`engines` is `>=24`), tested on Node 24 on Windows and Node 26 on Linux. Node's types come from the 24 line, so nothing newer slips in.
 - `exiftool-vendored` for photo and video metadata, `commander` for the CLI and its subcommands, Node's `crypto` with streams for SHA-256 (big videos are never loaded into memory), and `vitest` for tests.
 - Start ExifTool only through `startExifTool()` in `src/exiftool.ts`. It turns ExifTool's config file off, so a `.ExifTool_config` file in a folder of photos can't run code. A test refuses any other use of `exiftool-vendored` in `src/`, including its ready-made `exiftool` instance.
+- Read tags only through `readTags()`, with absolute paths. Its arguments (`READ_ARGS`) are fixed, and a test pins them and refuses ExifTool's options that run code, read other files or write.
 - Ask before adding any other dependency. `.npmrc` skips package versions under 14 days old, never runs dependencies' install scripts, takes every package from the registry (none from git, a URL, a tarball or a folder) and saves exact versions. `test/project-settings.test.ts` pins those rules, the dependency list, the scripts and the TypeScript settings, so changing any of them also changes that test.
 - Windows and Linux both: build every path with Node's `path` module, never a hard-coded `\` or `/`. Date tests must give the same results with `TZ=UTC` and `TZ=America/Los_Angeles`.
 

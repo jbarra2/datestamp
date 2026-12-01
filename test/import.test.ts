@@ -497,18 +497,20 @@ describe("datestamp import", () => {
     it.runIf(!WINDOWS && !ROOT_USER)("stops plainly when part of the library can't be read, and changes nothing", async () => {
       await put("a.jpg", jpeg(1), { "EXIF:DateTimeOriginal": "2026:11:25 14:22:33" });
       await mkdir(join(library, "2026", "locked"), { recursive: true });
+      await writeFile(join(library, "2026", "locked", "old.jpg"), "an older photo");
+      const before = await tree(library);
       await chmod(join(library, "2026", "locked"), 0o000);
+      let run: Run;
       try {
-        const before = await tree(join(library, "2026"));
-        const run = await datestamp(["import", source, library, "--apply"]);
-        expect(run.code).toBe(1);
-        expect(run.stdout).toBe("");
-        expect(run.stderr).toMatch(/^datestamp: couldn't read the library folder .*locked: .*EACCES/);
-        expect(run.stderr).not.toMatch(/\n\s+at /);
-        expect(await tree(join(library, "2026"))).toEqual(before);
+        run = await datestamp(["import", source, library, "--apply"]);
       } finally {
         await chmod(join(library, "2026", "locked"), 0o755);
       }
+      expect(run.code).toBe(1);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toMatch(/^datestamp: couldn't read the library folder .*locked: .*EACCES/);
+      expect(run.stderr).not.toMatch(/\n\s+at /);
+      expect(await tree(library)).toEqual(before);
     });
 
     it.runIf(!WINDOWS && !ROOT_USER)("says plainly when it can't check a folder, without a stack trace", async () => {

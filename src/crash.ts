@@ -8,12 +8,13 @@ export function crashMessage(error: unknown): string {
   return `datestamp: ${printable(error instanceof Error ? error.message : String(error))}\n`;
 }
 
-/** Ends the process this way for any uncaught exception or unhandled rejection. */
+/**
+ * Ends the process this way for any uncaught exception. Node raises a
+ * rejected promise nobody waited for as one too.
+ */
 export function installCrashHandlers(): void {
-  const crash = (error: unknown): void => {
+  process.on("uncaughtException", (error: unknown) => {
     process.stderr.write(crashMessage(error));
     process.exit(1);
-  };
-  process.on("uncaughtException", crash);
-  process.on("unhandledRejection", crash);
+  });
 }
