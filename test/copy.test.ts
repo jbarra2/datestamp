@@ -133,16 +133,23 @@ describe("copyIntoLibrary", () => {
     const prototype = Object.getPrototypeOf(probe) as FileHandle;
     await probe.close();
     const realSync = prototype.sync;
-    const flushes: { folder: boolean; named: boolean }[] = [];
+    // Which file or folder each flush was for, by device and file ID.
+    const flushes: { id: string; named: boolean }[] = [];
     vi.spyOn(prototype, "sync").mockImplementation(async function (this: FileHandle) {
-      flushes.push({ folder: (await this.stat()).isDirectory(), named: existsSync(final) });
+      const info = await this.stat({ bigint: true });
+      flushes.push({ id: `${info.dev}:${info.ino}`, named: existsSync(final) });
       return realSync.call(this);
     });
 
-    await copyIntoLibrary(job, nothingTaken);
+    const copied = await copyIntoLibrary(job, nothingTaken);
+    const idOf = async (path: string): Promise<string> => {
+      const info = await stat(path, { bigint: true });
+      return `${info.dev}:${info.ino}`;
+    };
+    // The copy keeps the temporary file's ID: a hard link names the same file.
     expect(flushes).toEqual([
-      { folder: false, named: false },
-      { folder: true, named: true },
+      { id: await idOf(copied.path), named: false },
+      { id: await idOf(folder), named: true },
     ]);
   });
 });

@@ -3,7 +3,9 @@
 // including OneDrive and iCloud placeholders that are ordinary files and
 // folders. These tests make the listing, or lstat, say something else, and
 // check that datestamp goes by what the entry really is.
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { mkdir, open, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openForReading, scanLibrary, walkSource } from "../src/files.ts";
@@ -156,6 +158,18 @@ describe("a link that lstat calls a folder or a file", () => {
     expect(scan.links).toEqual(["photo.jpg"]);
   });
 
+  it("is never walked when it leads back to the source itself", async () => {
+    const src = join(root, "src");
+    await mkdir(src);
+    await writeFile(join(src, "real.jpg"), "r");
+    await symlink(src, join(src, "Loop"), "junction");
+    fake.lstatOf.set(join(src, "Loop"), src);
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["real.jpg"]);
+    expect(scan.links).toEqual(["Loop"]);
+  });
+
   it("is never indexed in the library", async () => {
     const lib = join(root, "lib");
     await mkdir(join(root, "outside"), { recursive: true });
@@ -175,5 +189,27 @@ describe("a file swapped between lstat and open", () => {
     await writeFile(join(root, "other.jpg"), "other");
     fake.lstatOf.set(join(root, "photo.jpg"), join(root, "other.jpg"));
     await expect(openForReading(join(root, "photo.jpg"))).rejects.toThrow(/changed while it was being opened/);
+  });
+
+  // Opening a named pipe for reading waits for a writer, unless O_NONBLOCK.
+  it.runIf(process.platform !== "win32")("is refused at once when it is now a named pipe", async () => {
+    const pipe = join(root, "pipe.jpg");
+    execFileSync("mkfifo", [pipe]);
+    await writeFile(join(root, "other.jpg"), "other");
+    fake.lstatOf.set(pipe, join(root, "other.jpg"));
+    try {
+      const outcome = await Promise.race([
+        openForReading(pipe).then(
+          () => "opened",
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        ),
+        new Promise<string>((done) => setTimeout(() => done("still waiting"), 2000)),
+      ]);
+      expect(outcome).toMatch(/changed while it was being opened/);
+    } finally {
+      // Let any open still waiting on the pipe finish.
+      const writer = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => undefined);
+      await writer?.close();
+    }
   });
 });

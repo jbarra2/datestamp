@@ -61,8 +61,14 @@ function kindOf(info: Stats): Kind {
 }
 
 const WINDOWS = process.platform === "win32";
-const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
-const LOOSE_UTF8 = new TextDecoder("utf-8");
+// ignoreBOM keeps a leading U+FEFF in a name, where it belongs: without it a
+// name starting with one would be read as a different name.
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const LOOSE_UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
+// Names Windows opens as a device (CON, NUL, COM1 …), with or without an
+// extension. Node reads the real file, but ExifTool would open the device.
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[0-9\u{b9}\u{b2}\u{b3}]|lpt[0-9\u{b9}\u{b2}\u{b3}])(?:\..*)?$/iu;
 
 /**
  * Lists a folder. Each name is read as raw bytes and must be valid UTF-8:
@@ -83,7 +89,7 @@ async function listFolder(path: string): Promise<Listed[]> {
       listed.push({ name: LOOSE_UTF8.decode(entry.name), kind: "bad" });
       continue;
     }
-    if (WINDOWS && /[. ]$/.test(name)) {
+    if (WINDOWS && (/[. ]$/.test(name) || WINDOWS_DEVICE.test(name))) {
       listed.push({ name, kind: "bad" });
       continue;
     }

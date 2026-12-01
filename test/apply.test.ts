@@ -103,13 +103,38 @@ describe("planning", () => {
   });
 
   it.runIf(!WINDOWS && !ROOT_USER)("won't copy a file when a library file of its size can't be read", async () => {
-    await files({ "day1.jpg": "photo 1", "day2.jpg": "a longer photo 2" });
+    // day1 and day3 both have the locked file's size; day2 doesn't.
+    await files({ "day1.jpg": "photo 1", "day2.jpg": "a longer photo 2", "day3.jpg": "photo 3" });
     await mkdir(join(root, "library", "old"), { recursive: true });
     await writeFile(join(root, "library", "old", "x.jpg"), "XXXXXXX");
     await chmod(join(root, "library", "old", "x.jpg"), 0o000);
     expect(summary((await plan()).entries)).toEqual([
       ["error", "day1.jpg", expect.stringMatching(/^couldn't check the library for a copy of it: .*EACCES/)],
       ["copy", "day2.jpg", "2026-11-02_100000.jpg"],
+      ["error", "day3.jpg", expect.stringMatching(/^couldn't check the library for a copy of it: .*EACCES/)],
+    ]);
+  });
+
+  it("files a set of identical files under the name that gives the best date", async () => {
+    await mkdir(join(source, "Backup"));
+    await mkdir(join(source, "Screenshots"));
+    await files({
+      [join("Backup", "photo.png")]: "same screenshot",
+      [join("Screenshots", "Screenshot_20261125-142233.png")]: "same screenshot",
+    });
+    const noDate: ReadTags = async () => ({ mimeType: "image/png", errors: [] });
+    expect(summary((await plan(undefined, noDate)).entries)).toEqual([
+      ["duplicate", join("Backup", "photo.png"), JSON.stringify({ source: join("Screenshots", "Screenshot_20261125-142233.png") })],
+      ["copy", join("Screenshots", "Screenshot_20261125-142233.png"), "2026-11-25_142233.png"],
+    ]);
+  });
+
+  it("files a set of identical files under the first by path when their dates are as good", async () => {
+    await files({ "a.jpg": "same", "b.jpg": "same" });
+    const noDate: ReadTags = async () => ({ mimeType: "image/jpeg", errors: [] });
+    expect(summary((await plan(undefined, noDate)).entries)).toEqual([
+      ["copy", "a.jpg", "a.jpg"],
+      ["duplicate", "b.jpg", JSON.stringify({ source: "a.jpg" })],
     ]);
   });
 
@@ -189,6 +214,22 @@ describe("--apply", () => {
     expect(summary(await applyPlan(planned))).toEqual([
       ["error", "day1.jpg", "couldn't copy: EIO: bad sector"],
       ["error", "day1b.jpg", "not copied: it's the same as day1.jpg, whose copy failed"],
+    ]);
+  });
+
+  it("knows a copy failed even when its duplicate comes first in the plan", async () => {
+    await mkdir(join(source, "Backup"));
+    await mkdir(join(source, "Screenshots"));
+    await files({
+      [join("Backup", "photo.png")]: "same screenshot",
+      [join("Screenshots", "Screenshot_20261125-142233.png")]: "same screenshot",
+    });
+    const planned = await plan(undefined, async () => ({ mimeType: "image/png", errors: [] }));
+    vi.mocked(copyIntoLibrary).mockRejectedValueOnce(new CopyError("EIO: bad sector"));
+    const shot = join("Screenshots", "Screenshot_20261125-142233.png");
+    expect(summary(await applyPlan(planned))).toEqual([
+      ["error", join("Backup", "photo.png"), `not copied: it's the same as ${shot}, whose copy failed`],
+      ["error", shot, "couldn't copy: EIO: bad sector"],
     ]);
   });
 

@@ -26,7 +26,8 @@ async function datestamp(args: string[], env: Record<string, string> = {}): Prom
   try {
     const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], {
       encoding: "utf8",
-      timeout: 90_000,
+      // Under the test's own 30-second limit, so a hung run ends with its test.
+      timeout: 25_000,
       env: { ...process.env, ...env },
     });
     return { code: 0, stdout, stderr };
@@ -548,6 +549,13 @@ describe("datestamp import", () => {
       expect(run.code).toBe(0);
       expect(Object.keys(await libraryFiles(longLibrary))).toEqual(["2026/11/2026-11-25_142233.jpg"]);
     });
+  });
+
+  it("files a video with no date set in unknown-date", async () => {
+    await put("unset.mp4", movie({ brand: "isom" }));
+    const run = await datestamp(["import", source, library]);
+    expect(run.code).toBe(0);
+    expect(planLines(run.stdout)).toEqual([line("copy", "unset.mp4", ` -> ${lib("unknown-date/unset.mp4")} (no date found)`)]);
   });
 
   it("sets aside temporary files an earlier run left behind", async () => {

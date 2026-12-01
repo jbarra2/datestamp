@@ -150,6 +150,25 @@ describe("scanLibrary", () => {
     expect(scan.names.isTaken(["unknown-date"], "img.jpg")).toBe(true);
     expect(scan.names.isTaken(["2026"], "11")).toBe(true);
     expect(scan.names.isTaken(["2026", "11"], "2026-11-25_142235.jpg")).toBe(false);
+    // Files only: no folder is indexed as if it were a photo.
+    expect([...scan.bySize.values()].flat().sort()).toEqual(
+      [
+        join(lib, "2026", "11", "2026-11-25_142233.jpg"),
+        join(lib, "2026", "11", "2026-11-25_142234.jpg"),
+        join(lib, ".hidden-but-ours.jpg"),
+        join(lib, "unknown-date", "IMG.JPG"),
+      ].sort(),
+    );
+  });
+
+  it("never reads a trash folder: a photo deleted from the library isn't in it", async () => {
+    const lib = join(root, "lib");
+    await put(join(lib, ".Trash-1000", "files", "2026-11-25_142233.jpg"), "1234567");
+    await put(join(lib, ".Trashes", "501", "x.jpg"), "1234567");
+    await put(join(lib, ".Trash", "y.jpg"), "1234567");
+    await put(join(lib, ".thumbnails-of-ours", "z.jpg"), "1234567");
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(7)).toEqual([join(lib, ".thumbnails-of-ours", "z.jpg")]);
   });
 
   it("sets aside temporary files from an earlier run, never treating them as photos", async () => {
@@ -170,7 +189,7 @@ describe("scanLibrary", () => {
     await symlink(join(root, "outside"), join(lib, "2026", "11"), "junction");
 
     const scan = await scanLibrary(lib, true);
-    expect(scan.bySize.get(7)).toBeUndefined();
+    expect([...scan.bySize.values()].flat()).toEqual([]);
     expect(scan.names.isTaken(["2026"], "11")).toBe(true);
   });
 
@@ -332,6 +351,46 @@ describe.runIf(WINDOWS)("names Windows would read differently", () => {
     const scan = await walkSource(src);
     expect(scan.media.map((f) => f.relative)).toEqual(["ok.jpg"]);
     expect(scan.badNames).toEqual(["dir."]);
+  });
+
+  it("leaves a folder named with a trailing space alone", async () => {
+    const src = join(root, "src");
+    await put(join(src, "ok.jpg"));
+    await mkdir(join(src, "Camera "));
+    await writeFile(join(src, "Camera ", "x.jpg"), "x");
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["ok.jpg"]);
+    expect(scan.badNames).toEqual(["Camera "]);
+  });
+
+  // ExifTool would open the device, not the file Node reads.
+  it.each(["CON.jpg", "nul.jpg", "Com1.JPG", "LPT9.png", "AUX"])("leaves a file named %s alone", async (name) => {
+    const src = join(root, "src");
+    await put(join(src, "ok.jpg"));
+    await writeFile(join(src, name), "x");
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["ok.jpg"]);
+    expect(scan.badNames).toEqual([name]);
+  });
+
+  it.each(["CONSOLE.jpg", "nullable.jpg", "COM10.jpg", "com.jpg"])("keeps %s, which isn't a device name", async (name) => {
+    const src = join(root, "src");
+    await put(join(src, name));
+    const scan = await walkSource(src);
+    expect(scan.badNames).toEqual([]);
+    expect(scan.media.map((f) => f.name)).toEqual([name]);
+  });
+});
+
+describe("a name that starts with a byte order mark", () => {
+  it("keeps the mark, so it is never read as the name without it", async () => {
+    const src = join(root, "src");
+    await put(join(src, "a.jpg"), "plain");
+    await writeFile(Buffer.concat([Buffer.from(src + sep), Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("a.jpg")]), "marked");
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.name).sort()).toEqual(["a.jpg", "\u{feff}a.jpg"]);
+    const marked = scan.media.find((f) => f.name !== "a.jpg");
+    expect(marked?.path.endsWith("\u{feff}a.jpg")).toBe(true);
   });
 });
 

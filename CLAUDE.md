@@ -38,7 +38,8 @@ In this order, recording which source was used:
 ## What import reads
 
 - Photos (including camera raw) and QuickTime-family videos, by extension (`src/media.ts`). Anything else is left alone and counted. ExifTool's MIME type must say image or video, or the file is an error and isn't copied.
-- Hidden files and folders, the system's folders at a drive root (`System Volume Information`, `$RECYCLE.BIN`, `RECYCLER`, `lost+found`), links and special files are never read or followed. Every folder walked and every file imported must really resolve inside the source; a name that isn't valid UTF-8 (or, on Windows, ends in a dot or a space) is reported and left alone.
+- Hidden files and folders, the system's folders (`System Volume Information`, `$RECYCLE.BIN`, `RECYCLER`, `lost+found`), trash folders (`.Trash`, `.Trash-*`, `.Trashes`), links and special files are never read or followed, in the source or the library. Every folder walked and every file imported must really resolve inside the source; a name that isn't valid UTF-8 (or, on Windows, ends in a dot or a space, or is a device name like `CON.jpg`) is reported and left alone.
+- Identical source files are planned together: one copy, under the name that gives the best date, and the rest are duplicates of it.
 - The plan runs in path order with `/` separators, and names compare without case, so suffixes come out the same on Windows and Linux.
 
 ## Stack

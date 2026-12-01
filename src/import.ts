@@ -86,8 +86,11 @@ class LibraryContent {
 
 const BAD_NAME =
   process.platform === "win32"
-    ? "its name isn't valid UTF-8, or ends in a dot or a space, so it was left alone"
+    ? "its name isn't valid UTF-8, ends in a dot or a space, or is a device name, so it was left alone"
     : "its name isn't valid UTF-8, so it was left alone";
+
+/** How good a date is: metadata, then a full date and time in the name, then a date only. */
+const DATE_RANK: Record<DateChoice["kind"], number> = { metadata: 3, filename: 2, "filename-date": 1, unknown: 0 };
 
 /** Sorts by path with / separators, so every system plans in the same order. */
 function byPath(a: { relative: string }, b: { relative: string }): number {
@@ -101,10 +104,16 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
   const scan = await walkSource(paths.source);
   const library = await scanLibrary(paths.library, paths.libraryExists);
   const content = new LibraryContent(library.bySize);
-  const planned = new Map<string, string>();
   const entries: Entry[] = [];
 
-  async function planFile(file: SourceFile): Promise<Entry> {
+  interface Hashed {
+    file: SourceFile;
+    sha256: string;
+    size: number;
+  }
+
+  /** Hashes a file and checks it against the library: an entry when that settles it. */
+  async function check(file: SourceFile): Promise<Entry | Hashed> {
     const error = (message: string): Entry => ({ kind: "error", relative: file.relative, message });
     let hashed: { sha256: string; size: number };
     try {
@@ -122,32 +131,63 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
     } catch (e) {
       return error(`couldn't check the library for a copy of it: ${messageOf(e)}`);
     }
-    const earlier = planned.get(hashed.sha256);
-    if (earlier !== undefined) return { kind: "duplicate", relative: file.relative, sameAs: { source: earlier } };
-
-    let tags: FileTags;
-    try {
-      tags = await read(file.path);
-    } catch (e) {
-      return error(`ExifTool couldn't read it: ${messageOf(e)}`);
-    }
-    if (tags.errors.length > 0) return error(`ExifTool couldn't read it: ${tags.errors.join("; ")}`);
-    if (!isMediaMime(tags.mimeType)) {
-      return error(`it isn't a photo or video (ExifTool reads it as ${String(tags.mimeType ?? "an unknown type")})`);
-    }
-    const choice = chooseDate(tags, file.name, zone);
-    let target: Target;
-    try {
-      target = targetFor(choice, file.name);
-    } catch (e) {
-      return error(messageOf(e));
-    }
-    target = { folder: target.folder, name: library.names.claim(target.folder, target.name) };
-    planned.set(hashed.sha256, file.relative);
-    return { kind: "copy", relative: file.relative, path: file.path, choice, ...hashed, target, warnings: [] };
+    return { file, ...hashed };
   }
 
-  for (const file of [...scan.media].sort(byPath)) entries.push(await planFile(file));
+  /**
+   * Plans a set of identical source files: one copy, the rest duplicates of
+   * it. They share their metadata, but not their names, so the copy is the
+   * one whose name gives the best date (the first by path on a tie).
+   */
+  async function planGroup(group: [Hashed, ...Hashed[]]): Promise<Entry[]> {
+    const fail = (message: string): Entry[] =>
+      group.map(({ file }) => ({ kind: "error", relative: file.relative, message }));
+    let tags: FileTags;
+    try {
+      tags = await read(group[0].file.path);
+    } catch (e) {
+      return fail(`ExifTool couldn't read it: ${messageOf(e)}`);
+    }
+    if (tags.errors.length > 0) return fail(`ExifTool couldn't read it: ${tags.errors.join("; ")}`);
+    if (!isMediaMime(tags.mimeType)) {
+      return fail(`it isn't a photo or video (ExifTool reads it as ${String(tags.mimeType ?? "an unknown type")})`);
+    }
+    const choices = group.map(({ file }) => chooseDate(tags, file.name, zone));
+    let best = 0;
+    choices.forEach((choice, i) => {
+      if (DATE_RANK[choice.kind] > DATE_RANK[choices[best]?.kind ?? "unknown"]) best = i;
+    });
+    const keeper = group[best] ?? group[0];
+    const choice = choices[best] ?? choices[0];
+    if (choice === undefined) return fail("no date could be chosen");
+    let target: Target;
+    try {
+      target = targetFor(choice, keeper.file.name);
+    } catch (e) {
+      return fail(messageOf(e));
+    }
+    target = { folder: target.folder, name: library.names.claim(target.folder, target.name) };
+    return group.map(({ file }): Entry =>
+      file === keeper.file
+        ? { kind: "copy", relative: file.relative, path: file.path, choice, sha256: keeper.sha256, size: keeper.size, target, warnings: [] }
+        : { kind: "duplicate", relative: file.relative, sameAs: { source: keeper.file.relative } },
+    );
+  }
+
+  // Identical files are grouped, and the groups planned in the order of their
+  // first file by path, so names are given out the same way on every system.
+  const groups = new Map<string, [Hashed, ...Hashed[]]>();
+  for (const file of [...scan.media].sort(byPath)) {
+    const checked = await check(file);
+    if ("kind" in checked) {
+      entries.push(checked);
+      continue;
+    }
+    const group = groups.get(checked.sha256);
+    if (group === undefined) groups.set(checked.sha256, [checked]);
+    else group.push(checked);
+  }
+  for (const group of groups.values()) entries.push(...(await planGroup(group)));
   for (const link of scan.links) entries.push({ kind: "skipped", relative: link, reason: "a link, not followed" });
   for (const odd of scan.special) entries.push({ kind: "skipped", relative: odd, reason: "not a regular file" });
   for (const bad of scan.badNames) {
@@ -169,6 +209,7 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
 /**
  * Copies every planned file, in plan order. A file that can't be copied is
  * reported and the rest go on, except after a full disk, when the rest stop.
+ * A duplicate of a copy that failed is reported too: it wasn't copied either.
  */
 export async function applyPlan(plan: Plan): Promise<Entry[]> {
   const { paths } = plan;
@@ -178,22 +219,13 @@ export async function applyPlan(plan: Plan): Promise<Entry[]> {
   await mkdir(paths.library, { recursive: true });
   await checkPaths(paths.source, paths.library);
 
-  const results: Entry[] = [];
-  const failed = new Set<string>();
+  // The copies first, so each duplicate can then say how its copy went.
+  const copies = new Map<string, Entry>();
   let diskFull = false;
   for (const entry of plan.entries) {
-    if (entry.kind === "duplicate" && "source" in entry.sameAs && failed.has(entry.sameAs.source)) {
-      const message = `not copied: it's the same as ${entry.sameAs.source}, whose copy failed`;
-      results.push({ kind: "error", relative: entry.relative, message });
-      continue;
-    }
-    if (entry.kind !== "copy") {
-      results.push(entry);
-      continue;
-    }
+    if (entry.kind !== "copy") continue;
     if (diskFull) {
-      failed.add(entry.relative);
-      results.push({ kind: "error", relative: entry.relative, message: "not copied: the disk is full" });
+      copies.set(entry.relative, { kind: "error", relative: entry.relative, message: "not copied: the disk is full" });
       continue;
     }
     const { folder, name } = entry.target;
@@ -205,14 +237,20 @@ export async function applyPlan(plan: Plan): Promise<Entry[]> {
         { source: entry.path, sha256: entry.sha256, size: entry.size, folder: real, name },
         isTaken,
       );
-      results.push({ ...entry, target: { folder, name: copied.name }, warnings: copied.warnings });
+      copies.set(entry.relative, { ...entry, target: { folder, name: copied.name }, warnings: copied.warnings });
     } catch (error) {
       if (error instanceof CopyError && error.diskFull) diskFull = true;
-      failed.add(entry.relative);
-      results.push({ kind: "error", relative: entry.relative, message: `couldn't copy: ${messageOf(error)}` });
+      copies.set(entry.relative, { kind: "error", relative: entry.relative, message: `couldn't copy: ${messageOf(error)}` });
     }
   }
-  return results;
+  return plan.entries.map((entry): Entry => {
+    if (entry.kind === "copy") return copies.get(entry.relative) ?? entry;
+    if (entry.kind === "duplicate" && "source" in entry.sameAs && copies.get(entry.sameAs.source)?.kind === "error") {
+      const message = `not copied: it's the same as ${entry.sameAs.source}, whose copy failed`;
+      return { kind: "error", relative: entry.relative, message };
+    }
+    return entry;
+  });
 }
 
 export interface ImportOptions {

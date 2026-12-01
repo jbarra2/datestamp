@@ -32,9 +32,14 @@ export function isHiddenName(name: string): boolean {
 // fsck fills on Linux. Only the system can read some of them.
 const SYSTEM_FOLDERS = new Set(["system volume information", "$recycle.bin", "recycler", "lost+found"]);
 
-/** Is this one of the system's own folders, left alone like a hidden one? */
+/**
+ * Is this one of the system's own folders, or a trash folder (Linux's
+ * .Trash and .Trash-1000, macOS's .Trashes)? They are left alone like hidden
+ * folders, and never read in the library: a deleted photo isn't in it.
+ */
 export function isSystemName(name: string): boolean {
-  return SYSTEM_FOLDERS.has(name.toLowerCase());
+  const lower = name.toLowerCase();
+  return SYSTEM_FOLDERS.has(lower) || lower === ".trash" || lower === ".trashes" || lower.startsWith(".trash-");
 }
 
 /** How a file that isn't imported is counted in the summary. */

@@ -3,7 +3,7 @@
 // call fail; every other call goes to the real one.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, open, readdir, readFile, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { copyIntoLibrary, CopyError, type CopyJob } from "../src/copy.ts";
@@ -64,6 +64,29 @@ describe("a disk without hard links (FAT, exFAT, some shares)", () => {
       expect(copied.warnings).toEqual([]);
     },
   );
+
+  it("flushes the copy before the rename, and the copy's own folder after", async () => {
+    failures.link = "EPERM";
+    const copyJob = await job();
+    const final = join(folder, copyJob.name);
+    const prototype = await fileHandlePrototype();
+    const realSync = prototype.sync;
+    const flushes: { id: string; named: boolean }[] = [];
+    vi.spyOn(prototype, "sync").mockImplementation(async function (this: FileHandle) {
+      const info = await this.stat({ bigint: true });
+      flushes.push({ id: `${info.dev}:${info.ino}`, named: existsSync(final) });
+      return realSync.call(this);
+    });
+    const copied = await copyIntoLibrary(copyJob, () => false);
+    const idOf = async (path: string): Promise<string> => {
+      const info = await stat(path, { bigint: true });
+      return `${info.dev}:${info.ino}`;
+    };
+    expect(flushes).toEqual([
+      { id: await idOf(copied.path), named: false },
+      { id: await idOf(folder), named: true },
+    ]);
+  });
 
   it("still never overwrites: a taken name gets the next suffix", async () => {
     failures.link = "EPERM";
