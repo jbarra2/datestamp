@@ -1,0 +1,120 @@
+// The copy when the disk says no: no hard links, a full disk, a flush or
+// clean-up that fails. node:fs/promises is wrapped so a test can make one
+// call fail; every other call goes to the real one.
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, open, readdir, readFile, writeFile, type FileHandle } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { copyIntoLibrary, CopyError, type CopyJob } from "../src/copy.ts";
+import { makeTempDir, removeTempDir } from "./temp.ts";
+
+const failures = vi.hoisted(() => ({ link: "", unlink: "" }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const fail = (code: string): never => {
+    throw Object.assign(new Error(`${code}: made to fail by the test`), { code });
+  };
+  return {
+    ...real,
+    link: async (from: string, to: string) => (failures.link === "" ? real.link(from, to) : fail(failures.link)),
+    unlink: async (path: string) => (failures.unlink === "" ? real.unlink(path) : fail(failures.unlink)),
+  };
+});
+
+let root = "";
+let folder = "";
+const sha256 = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
+
+beforeEach(async () => {
+  root = await makeTempDir();
+  folder = join(root, "library", "2026", "11");
+  await mkdir(folder, { recursive: true });
+});
+
+afterEach(async () => {
+  failures.link = "";
+  failures.unlink = "";
+  vi.restoreAllMocks();
+  await removeTempDir(root);
+});
+
+async function job(content = "photo bytes"): Promise<CopyJob> {
+  const source = join(root, "IMG_1234.JPG");
+  await writeFile(source, content);
+  return { source, sha256: sha256(content), size: content.length, folder, name: "2026-11-25_142233.jpg" };
+}
+
+async function fileHandlePrototype(): Promise<FileHandle> {
+  const probe = await open(root, "r");
+  await probe.close();
+  return Object.getPrototypeOf(probe) as FileHandle;
+}
+
+describe("a disk without hard links (FAT, exFAT, some shares)", () => {
+  it.each(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR", "EXDEV", "EINVAL"])(
+    "falls back to a rename when linking fails with %s",
+    async (code) => {
+      failures.link = code;
+      const copied = await copyIntoLibrary(await job(), () => false);
+      expect(copied.name).toBe("2026-11-25_142233.jpg");
+      expect(await readFile(copied.path, "utf8")).toBe("photo bytes");
+      expect(await readdir(folder)).toEqual(["2026-11-25_142233.jpg"]);
+    },
+  );
+
+  it("still never overwrites: a taken name gets the next suffix", async () => {
+    failures.link = "EPERM";
+    await writeFile(join(folder, "2026-11-25_142233.jpg"), "someone else's photo");
+    const copied = await copyIntoLibrary(await job(), () => false);
+    expect(copied.name).toBe("2026-11-25_142233_1.jpg");
+    expect(await readFile(join(folder, "2026-11-25_142233.jpg"), "utf8")).toBe("someone else's photo");
+  });
+
+  it("gives up on any other link error, and removes its temporary file", async () => {
+    failures.link = "EACCES";
+    await expect(copyIntoLibrary(await job(), () => false)).rejects.toThrow(/EACCES/);
+    expect(await readdir(folder)).toEqual([]);
+  });
+});
+
+describe("a full disk", () => {
+  it.each(["ENOSPC", "EDQUOT"])("stops with %s, says the disk is full, and removes its temporary file", async (code) => {
+    const prototype = await fileHandlePrototype();
+    vi.spyOn(prototype, "write").mockRejectedValue(Object.assign(new Error(`${code}: no space`), { code }));
+    const error = await copyIntoLibrary(await job(), () => false).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CopyError);
+    expect((error as CopyError).diskFull).toBe(true);
+    expect(await readdir(folder)).toEqual([]);
+  });
+
+  it("other write errors don't count as a full disk", async () => {
+    const prototype = await fileHandlePrototype();
+    vi.spyOn(prototype, "write").mockRejectedValue(Object.assign(new Error("EIO: bad sector"), { code: "EIO" }));
+    const error = await copyIntoLibrary(await job(), () => false).catch((e: unknown) => e);
+    expect((error as CopyError).diskFull).toBe(false);
+    expect(await readdir(folder)).toEqual([]);
+  });
+});
+
+describe("after the copy has its name", () => {
+  it("reports a temporary file it couldn't remove, and keeps the copy", async () => {
+    failures.unlink = "EBUSY";
+    const copied = await copyIntoLibrary(await job(), () => false);
+    expect(existsSync(copied.path)).toBe(true);
+    expect(copied.warnings).toEqual([expect.stringMatching(/couldn't remove the temporary file .*EBUSY/)]);
+  });
+
+  it("reports a folder it couldn't flush, and keeps the copy", async () => {
+    const prototype = await fileHandlePrototype();
+    const realSync = prototype.sync;
+    vi.spyOn(prototype, "sync").mockImplementation(async function (this: FileHandle) {
+      if ((await this.stat()).isDirectory()) throw Object.assign(new Error("EINVAL: can't flush"), { code: "EINVAL" });
+      return realSync.call(this);
+    });
+    const copied = await copyIntoLibrary(await job(), () => false);
+    expect(existsSync(copied.path)).toBe(true);
+    expect(copied.warnings).toEqual([expect.stringMatching(/couldn't flush the folder .*EINVAL/)]);
+  });
+});

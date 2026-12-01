@@ -1,0 +1,243 @@
+// Walking the source and the library, and reading files safely.
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isTempName, openForReading, scanLibrary, sha256Of, tempName, walkSource } from "../src/files.ts";
+import { makeTempDir, removeTempDir } from "./temp.ts";
+
+const WINDOWS = process.platform === "win32";
+const ROOT_USER = typeof process.getuid === "function" && process.getuid() === 0;
+
+let root = "";
+
+beforeEach(async () => {
+  root = await makeTempDir();
+});
+
+afterEach(async () => {
+  // Undo any permissions a test took away, so the folder can be removed.
+  await chmod(join(root, "src", "locked"), 0o755).catch(() => undefined);
+  await chmod(join(root, "lib", "locked"), 0o755).catch(() => undefined);
+  await removeTempDir(root);
+});
+
+async function put(path: string, content: string | Buffer = "x"): Promise<void> {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, content);
+}
+
+/** Can this machine make a symbolic link to a file? (Windows needs Developer Mode or admin.) */
+async function canLinkFiles(at: string): Promise<boolean> {
+  try {
+    await symlink(join(at, "target"), join(at, "probe"), "file");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("walkSource", () => {
+  it("lists photos and videos in every folder, sorted, and counts other files by kind", async () => {
+    const src = join(root, "src");
+    await put(join(src, "b.jpg"));
+    await put(join(src, "A.HEIC"));
+    await put(join(src, "DCIM", "Camera", "clip.mp4"));
+    await put(join(src, "DCIM", "edit.AAE"));
+    await put(join(src, "notes.txt"));
+    await put(join(src, "more.txt"));
+    await put(join(src, "README"));
+    await put(join(src, "old.avi"));
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["A.HEIC", join("DCIM", "Camera", "clip.mp4"), "b.jpg"]);
+    expect(scan.media[1]).toEqual({
+      path: join(src, "DCIM", "Camera", "clip.mp4"),
+      relative: join("DCIM", "Camera", "clip.mp4"),
+      name: "clip.mp4",
+    });
+    expect(Object.fromEntries(scan.others)).toEqual({ ".aae": 1, ".txt": 2, "(no extension)": 1, ".avi": 1 });
+    expect(scan.hidden).toEqual([]);
+    expect(scan.links).toEqual([]);
+    expect(scan.special).toEqual([]);
+    expect(scan.unreadable).toEqual([]);
+  });
+
+  it("leaves hidden files and folders alone, without looking inside", async () => {
+    const src = join(root, "src");
+    await put(join(src, ".thumbnails", "thumb.jpg"));
+    await put(join(src, ".trashed-1700000000-IMG_1.jpg"));
+    await put(join(src, "DCIM", "._IMG_0001.JPG"));
+    await put(join(src, "DCIM", "IMG_0001.JPG"));
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual([join("DCIM", "IMG_0001.JPG")]);
+    expect(scan.hidden).toEqual([".thumbnails", ".trashed-1700000000-IMG_1.jpg", join("DCIM", "._IMG_0001.JPG")]);
+  });
+
+  it("doesn't follow a folder link: it lists the link and leaves it", async () => {
+    const src = join(root, "src");
+    const outside = join(root, "outside");
+    await put(join(outside, "secret.jpg"));
+    await put(join(src, "real.jpg"));
+    await symlink(outside, join(src, "linked"), "junction");
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["real.jpg"]);
+    expect(scan.links).toEqual(["linked"]);
+  });
+
+  it("doesn't follow a file link", async (context) => {
+    const src = join(root, "src");
+    await put(join(root, "outside", "secret.jpg"));
+    await put(join(src, "real.jpg"));
+    if (!(await canLinkFiles(src))) context.skip();
+    await symlink(join(root, "outside", "secret.jpg"), join(src, "linked.jpg"), "file");
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["real.jpg"]);
+    expect(scan.links).toContain("linked.jpg");
+  });
+
+  it.runIf(!WINDOWS)("lists a named pipe without opening it", async () => {
+    const src = join(root, "src");
+    await mkdir(src);
+    execFileSync("mkfifo", [join(src, "pipe.jpg")]);
+    const scan = await walkSource(src);
+    expect(scan.media).toEqual([]);
+    expect(scan.special).toEqual(["pipe.jpg"]);
+  });
+
+  it.runIf(!WINDOWS && !ROOT_USER)("reports a folder it can't read, and carries on", async () => {
+    const src = join(root, "src");
+    await put(join(src, "locked", "hidden-from-us.jpg"));
+    await put(join(src, "ok.jpg"));
+    await chmod(join(src, "locked"), 0o000);
+
+    const scan = await walkSource(src);
+    expect(scan.media.map((f) => f.relative)).toEqual(["ok.jpg"]);
+    expect(scan.unreadable).toEqual([{ relative: "locked", message: expect.stringMatching(/EACCES|permission/i) }]);
+  });
+
+  it("finds nothing in an empty folder", async () => {
+    await mkdir(join(root, "src"));
+    expect((await walkSource(join(root, "src"))).media).toEqual([]);
+  });
+});
+
+describe("scanLibrary", () => {
+  it("is empty for a library that doesn't exist yet", async () => {
+    const scan = await scanLibrary(join(root, "lib"), false);
+    expect(scan.bySize.size).toBe(0);
+    expect(scan.leftovers).toEqual([]);
+  });
+
+  it("indexes every file by size, and every name in every folder", async () => {
+    const lib = join(root, "lib");
+    await put(join(lib, "2026", "11", "2026-11-25_142233.jpg"), "12345");
+    await put(join(lib, "2026", "11", "2026-11-25_142234.jpg"), "abcde");
+    await put(join(lib, "unknown-date", "IMG.JPG"), "xy");
+    await put(join(lib, ".hidden-but-ours.jpg"), "xy");
+
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(5)?.sort()).toEqual([
+      join(lib, "2026", "11", "2026-11-25_142233.jpg"),
+      join(lib, "2026", "11", "2026-11-25_142234.jpg"),
+    ]);
+    expect(scan.bySize.get(2)?.sort()).toEqual([join(lib, ".hidden-but-ours.jpg"), join(lib, "unknown-date", "IMG.JPG")].sort());
+    expect(scan.names.isTaken(["2026", "11"], "2026-11-25_142233.JPG")).toBe(true);
+    expect(scan.names.isTaken(["unknown-date"], "img.jpg")).toBe(true);
+    expect(scan.names.isTaken(["2026"], "11")).toBe(true);
+    expect(scan.names.isTaken(["2026", "11"], "2026-11-25_142235.jpg")).toBe(false);
+  });
+
+  it("sets aside temporary files from an earlier run, never treating them as photos", async () => {
+    const lib = join(root, "lib");
+    const leftover = join(lib, "2026", "11", tempName());
+    await put(leftover, "12345");
+    await put(join(lib, "2026", "11", ".datestamp-notours.tmp"), "12345");
+
+    const scan = await scanLibrary(lib, true);
+    expect(scan.leftovers).toEqual([leftover]);
+    expect(scan.bySize.get(5)).toEqual([join(lib, "2026", "11", ".datestamp-notours.tmp")]);
+  });
+
+  it("doesn't follow links, but counts their names as taken", async () => {
+    const lib = join(root, "lib");
+    await put(join(root, "outside", "big.jpg"), "1234567");
+    await mkdir(join(lib, "2026"), { recursive: true });
+    await symlink(join(root, "outside"), join(lib, "2026", "11"), "junction");
+
+    const scan = await scanLibrary(lib, true);
+    expect(scan.bySize.get(7)).toBeUndefined();
+    expect(scan.names.isTaken(["2026"], "11")).toBe(true);
+  });
+
+  it.runIf(!WINDOWS && !ROOT_USER)("refuses to go on when part of the library can't be read", async () => {
+    const lib = join(root, "lib");
+    await put(join(lib, "locked", "x.jpg"));
+    await chmod(join(lib, "locked"), 0o000);
+    await expect(scanLibrary(lib, true)).rejects.toThrow(/couldn't read the library folder/);
+  });
+});
+
+describe("temporary names", () => {
+  it("are hidden, random and recognised", () => {
+    const a = tempName();
+    const b = tempName();
+    expect(a).toMatch(/^\.datestamp-[0-9a-f]{16}\.tmp$/);
+    expect(a).not.toBe(b);
+    expect(isTempName(a)).toBe(true);
+    expect(isTempName(".datestamp-0123.tmp")).toBe(false);
+    expect(isTempName("2026-11-25_142233.jpg")).toBe(false);
+  });
+});
+
+describe("reading files", () => {
+  it("hashes a file with SHA-256", async () => {
+    await put(join(root, "abc.txt"), "abc");
+    const opened = await openForReading(join(root, "abc.txt"));
+    try {
+      expect(await sha256Of(opened.handle)).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+      expect(opened.stats.size).toBe(3);
+    } finally {
+      await opened.handle.close();
+    }
+  });
+
+  it("hashes a file bigger than one read in pieces, the same as all at once", async () => {
+    const bytes = randomBytes(3 * 1024 * 1024 + 17);
+    await put(join(root, "big.bin"), bytes);
+    const opened = await openForReading(join(root, "big.bin"));
+    try {
+      expect(await sha256Of(opened.handle)).toBe(createHash("sha256").update(bytes).digest("hex"));
+    } finally {
+      await opened.handle.close();
+    }
+  });
+
+  it("opens a read-only file, since it never asks to write", async () => {
+    await put(join(root, "ro.jpg"), "data");
+    await chmod(join(root, "ro.jpg"), 0o444);
+    const opened = await openForReading(join(root, "ro.jpg"));
+    await opened.handle.close();
+    await chmod(join(root, "ro.jpg"), 0o644);
+  });
+
+  it("refuses a folder", async () => {
+    await mkdir(join(root, "folder.jpg"));
+    await expect(openForReading(join(root, "folder.jpg"))).rejects.toThrow(/isn't a regular file|EISDIR|EPERM|EACCES/);
+  });
+
+  it.runIf(!WINDOWS)("refuses a named pipe without waiting for a writer", async () => {
+    execFileSync("mkfifo", [join(root, "pipe.jpg")]);
+    await expect(openForReading(join(root, "pipe.jpg"))).rejects.toThrow(/isn't a regular file/);
+  });
+
+  it.runIf(!WINDOWS)("refuses a link swapped in for the file", async () => {
+    await put(join(root, "target.jpg"), "data");
+    await symlink(join(root, "target.jpg"), join(root, "link.jpg"));
+    await expect(openForReading(join(root, "link.jpg"))).rejects.toThrow(/ELOOP|link/);
+  });
+});
