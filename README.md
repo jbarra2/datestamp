@@ -28,9 +28,9 @@ copy       random.jpg -> unknown-date\random.jpg (no date found)
 
 - **The date** comes from the photo's EXIF date, then the video's QuickTime date, then a date in the file name (`PXL_…`, `IMG_…`, `VID_…`, `Screenshot_…`, WhatsApp's `IMG-…-WA…`). A file with none of these goes to `unknown-date/` under its own name. The file's modified time is never used.
 - **Video dates stored in UTC** are converted with `--tz` (default `America/Los_Angeles`), never the computer's own time zone, so every computer names a video the same way.
-- **Duplicates** (same SHA-256) are skipped, whether they are already in the library under any name or appear twice in the source.
+- **Duplicates** (same SHA-256) are skipped, whether they are already in the library under any name or appear twice in the source. Of identical files in the source, the one whose name gives the best date is filed.
 - **Two different files from the same second** get `_1`, `_2` and so on. A library file is never overwritten.
-- **Left alone:** other file types (such as `.aae` and `.avi`), hidden files and folders (such as `.thumbnails` and `._IMG_0001.JPG`), the system's folders at the root of a drive (such as `$RECYCLE.BIN`, so deleted photos aren't imported), and links, which are never followed.
+- **Left alone:** other file types (such as `.aae` and `.avi`), hidden files and folders (such as `.thumbnails` and `._IMG_0001.JPG`), the system's folders and trash folders (such as `$RECYCLE.BIN` and `.Trash-1000`, so deleted photos are neither imported nor counted as already in the library), and links, which are never followed.
 - **Refused:** a library that is the source folder, or inside it, or the other way around.
 
 The summary counts the files copied, duplicates skipped, dates taken from file names, unknown dates and errors, and lists the unknown dates and errors. The exit code is `0` when every file was handled and `1` when anything failed.
