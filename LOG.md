@@ -187,3 +187,65 @@ I asked for the TypeScript project and its tests to be set up on a feature branc
 **Next:**
 
 - The first Must piece: `datestamp import <source> <library>`, a dry run by default.
+
+---
+
+## 4. `datestamp import` (Claude Code, 2026-12-01)
+
+**Asked:**
+
+I asked for the import piece, the first item on the Must list. From the options offered, I chose:
+- to build the whole Must list plus video dates and `--tz` in this one piece, so iPhone and Android videos get their real dates instead of landing in `unknown-date/` for good;
+- to name WhatsApp files, which carry a date but no time, as `YYYY-MM-DD_<original name>`, rather than making up a midnight time;
+- after three review rounds, to fix the last round's findings and prove each fix, without a fourth round.
+
+**What came back / what changed:**
+
+- `datestamp import <source> <library>` prints the plan: for every photo and video, where it goes and how its date was found. `--apply` does the copy. `--tz` sets the time zone for dates stored in UTC.
+- The date comes from:
+  - EXIF `DateTimeOriginal`, then `CreateDate`, as written;
+  - Apple's QuickTime `CreationDate`, which carries the local offset;
+  - the QuickTime `CreateDate`, a moment in UTC, converted with `--tz`;
+  - a date in the file name (`PXL_`, `IMG_`, `VID_`, `Screenshot_`, WhatsApp), recorded as a fallback;
+  - otherwise `unknown-date/` under the file's own name. The modified time is never used.
+- Every copy goes to a hidden temporary file in its library folder, is read back and checked against the source's SHA-256, keeps the source's modified time, and is flushed to disk with its folder. Only then does it get its name, with a hard link, which never replaces an existing file. A disk without hard links falls back to a rename onto a free name.
+- Duplicates are skipped by SHA-256, whether already in the library under any name or repeated in the source. Of identical files in the source, the one whose name gives the best date is filed. Two different photos from the same second get `_1`, `_2`, the same way on Windows and Linux.
+- A library that is the source, or inside it, or the other way round, is refused before anything is read, by the paths as given and by the real folders.
+- Left alone:
+  - other file types;
+  - hidden files and folders;
+  - the system's folders and trash folders, so deleted photos are neither imported nor counted as already in the library;
+  - links and special files such as named pipes;
+  - names that aren't valid UTF-8, and on Windows, names that end in a dot or a space or are device names like `CON.jpg`.
+- Every folder walked and every file imported must really resolve inside the source.
+- ExifTool's answer must be about the file that was asked for, and its MIME type must say image or video, or the file is an error and isn't copied.
+- The summary counts copies, duplicates, dates from file names, unknown dates and errors, and lists the unknown dates and errors. The exit code is 1 when anything failed.
+- Everything printed is escaped, so a file name can't send control codes to the terminal. An error that nothing else catches ends the run with one escaped line and exit code 1.
+- `README.md` describes the command, and `CLAUDE.md` the rules it follows.
+- Test results:
+  - Windows, Node 24: 836 pass.
+  - Linux, Node 26, in a Debian 13 container: 833 pass.
+- Every protection was broken on purpose, one at a time (162 breaks across Windows and Linux). The few the tests missed at first got new tests and were then caught.
+- Three rounds of independent security, test and correctness review:
+  - Round 1 found that a folder name with invalid bytes could print the same as a link and be walked through it, that OneDrive files on Windows were treated as links, and some gaps in the tests. Fixed, with tests.
+  - Round 2 found that a Windows mount point could be walked as a folder, that system folders at a drive root broke runs on SD cards, and more test gaps. Fixed: every folder and file must now really resolve inside the source.
+  - Round 3: the security review found nothing above its reporting bar. The test and correctness reviews led to tests that pin which file and folder get flushed to disk, to filing identical files under the best-dated name rather than the first, and to leaving trash folders and Windows device names alone.
+
+**Decided:**
+
+- The whole Must list plus video dates in one piece, with one review cycle.
+- WhatsApp's date-only names keep the original name after the date.
+- Pixel `PXL_` names are read as UTC and converted with `--tz`, like video dates.
+- A photo's EXIF date is used as written. `OffsetTimeOriginal` only says which time zone that was, so it doesn't change the name.
+- Round 3's findings were fixed and proven, without a fourth round.
+
+**Dropped:**
+
+- Nothing from the Must list. `--manifest`, `--json`, progress output and CI stay for the next pieces.
+- A fourth review round.
+- A second crash listener that did the same job as the first.
+
+**Next:**
+
+- My dry run on a real export in `samples/`, then a first `--apply` into a new, empty library.
+- Then the Should list: `--manifest`, `--json`, progress output for large folders, and CI on Windows and Linux.
