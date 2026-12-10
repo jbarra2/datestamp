@@ -1,65 +1,17 @@
 // datestamp import, run the way a user runs it: node dist/cli.js import ...
 // on synthetic photos and videos in temporary folders.
-import { execFile, execFileSync, type ExecFileException } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { chmod, lstat, mkdir, readdir, readFile, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import type { ExifTool } from "exiftool-vendored";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 import { startExifTool } from "../src/exiftool.ts";
+import { datestamp, sha256, tree, type Run } from "./command.ts";
 import { jpeg, movie, png, writeMedia } from "./media.ts";
 import { makeTempDir, removeTempDir } from "./temp.ts";
 
-const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const WINDOWS = process.platform === "win32";
 const ROOT_USER = typeof process.getuid === "function" && process.getuid() === 0;
-
-interface Run {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-async function datestamp(args: string[], env: Record<string, string> = {}): Promise<Run> {
-  try {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [CLI, ...args], {
-      encoding: "utf8",
-      // Under the test's own 30-second limit, so a hung run ends with its test.
-      timeout: 25_000,
-      env: { ...process.env, ...env },
-    });
-    return { code: 0, stdout, stderr };
-  } catch (error) {
-    const failed = error as ExecFileException & { stdout?: string; stderr?: string };
-    if (typeof failed.code !== "number") throw error;
-    return { code: failed.code, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" };
-  }
-}
-
-const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
-
-/** Every entry under `root`: files with their hash, size and modified time. */
-async function tree(root: string): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
-  async function walk(folder: string, prefix: string): Promise<void> {
-    for (const entry of await readdir(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      const key = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-      if (entry.isSymbolicLink()) out[key] = "link";
-      else if (entry.isDirectory()) {
-        out[key] = "folder";
-        await walk(path, key);
-      } else {
-        const info = await stat(path, { bigint: true });
-        out[key] = `${sha256(await readFile(path))} ${info.size} ${info.mtimeNs}`;
-      }
-    }
-  }
-  await walk(root, "");
-  return out;
-}
 
 /** The library's files as "relative/path": "sha256", folders left out. */
 async function libraryFiles(library: string): Promise<Record<string, string>> {

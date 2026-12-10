@@ -18,7 +18,7 @@ The full brief is `PLAN.md`, a local file git doesn't track. Read it at the star
 1. **`import` never deletes, moves or changes a source file.** It opens sources read-only. Tests prove it by hashing every source before and after a run.
 2. **Copies are bit-for-bit identical**, checked by SHA-256. Never re-encode, resize, rotate or strip metadata. A copy keeps the source's modified time.
 3. **Never overwrite** a library file. A name collision with different content gets a suffix (`_1`, `_2`, …).
-4. **Dry run is the default.** Only `--apply` writes anything.
+4. **Dry run is the default.** Only `--apply` writes to the library. `--manifest` writes only the file it names, which must be new and outside the source and the library, checked before anything else is done.
 5. **Copy safely.** Write to a temporary name in the library, check its SHA-256 against the source, flush it to disk (`fsync` the file and its folder), then rename it into place. If the check fails, remove only that temporary file, leave the source alone and report the error.
 6. **Refuse bad paths.** A library that is the source or inside it, or the reverse, exits with an error before anything is done.
 7. **No network.** The tool never uploads anything, and the code in `src/` never starts another program itself. `test/no-network.test.ts` scans `src/` for both.

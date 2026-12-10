@@ -70,6 +70,11 @@ const LOOSE_UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 // extension. Node reads the real file, but ExifTool would open the device.
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[0-9\u{b9}\u{b2}\u{b3}]|lpt[0-9\u{b9}\u{b2}\u{b3}])(?:\..*)?$/iu;
 
+/** Is this a name Windows opens as a device, like CON, NUL or COM1.jpg? */
+export function isWindowsDeviceName(name: string): boolean {
+  return WINDOWS_DEVICE.test(name);
+}
+
 /**
  * Lists a folder. Each name is read as raw bytes and must be valid UTF-8:
  * otherwise Node would show it with U+FFFD, and that text could name a
@@ -89,7 +94,7 @@ async function listFolder(path: string): Promise<Listed[]> {
       listed.push({ name: LOOSE_UTF8.decode(entry.name), kind: "bad" });
       continue;
     }
-    if (WINDOWS && (/[. ]$/.test(name) || WINDOWS_DEVICE.test(name))) {
+    if (WINDOWS && (/[. ]$/.test(name) || isWindowsDeviceName(name))) {
       listed.push({ name, kind: "bad" });
       continue;
     }

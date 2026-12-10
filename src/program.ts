@@ -40,15 +40,19 @@ export function createProgram(): Command {
     )
     .argument("<source>", "the folder to import from; it is never changed")
     .argument("<library>", "the library folder, laid out as YYYY/MM/YYYY-MM-DD_HHMMSS.ext")
-    .option("--apply", "copy the files (without it, a dry run that writes nothing)")
+    .option("--apply", "copy the files (without it, a dry run that writes nothing to the library)")
     .option("--tz <zone>", "the time zone for dates stored in UTC (most videos, Pixel file names)", "America/Los_Angeles")
+    .option(
+      "--manifest <file>",
+      "also write what happens to each file to <file>, as CSV; it must be a new file, outside the source and the library",
+    )
     .allowExcessArguments(false)
     .showHelpAfterError(HINT)
-    .action(async (source: string, library: string, options: { apply?: boolean; tz: string }) => {
+    .action(async (source: string, library: string, options: { apply?: boolean; tz: string; manifest?: string }) => {
       process.exitCode = await runImport(
         source,
         library,
-        { apply: options.apply === true, zone: options.tz },
+        { apply: options.apply === true, zone: options.tz, manifest: options.manifest },
         { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) },
       );
     });

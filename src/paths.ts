@@ -17,7 +17,7 @@ export interface ImportPaths {
   libraryExists: boolean;
 }
 
-type Nesting = "same" | "inside" | undefined;
+export type Nesting = "same" | "inside" | undefined;
 
 function errorCode(error: unknown): unknown {
   return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
@@ -89,6 +89,15 @@ function chainNesting(chain: (string | undefined)[], id: string | undefined): Ne
   const at = chain.indexOf(id);
   if (at === -1) return undefined;
   return at === 0 ? "same" : "inside";
+}
+
+/**
+ * Is the real folder `realInner` the folder `outer`, or inside it, going by
+ * identity? This sees through links, case and short names. A disk that gives
+ * no file ID gives no answer.
+ */
+export async function realNesting(realInner: string, outer: string): Promise<Nesting> {
+  return chainNesting(await chainOf(realInner), await identityOf(outer));
 }
 
 /**

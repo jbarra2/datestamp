@@ -249,3 +249,54 @@ I asked for the import piece, the first item on the Must list. From the options 
 
 - My dry run on a real export in `samples/`, then a first `--apply` into a new, empty library.
 - Then the Should list: `--manifest`, `--json`, progress output for large folders, and CI on Windows and Linux.
+
+## 5. A simulated phone export, and `--manifest` (Claude Code, 2026-12-10)
+
+**Asked:**
+
+I still had no cable to copy photos off my phone, so I asked to put my own dry run aside and keep building, and asked whether Claude could simulate a dry run without my pictures. From the options offered, I chose:
+- `--manifest` as the next piece, the next item on the Should list;
+- to guard the manifest against formulas in spreadsheets set to split columns at `;` too, even though an odd name such as `a;=b.jpg` then shows with an extra `'` in it.
+
+**What came back / what changed:**
+
+- A simulated phone export: made-up files with the names and metadata that iPhone, Pixel, Samsung, WhatsApp and Google Takeout are believed to write. It adds the awkward cases a real export has: Live Photos, edits with their `.AAE` files, a Takeout copy of a camera photo, two videos on the night the clocks go back, camera dates of all zeros, hidden and trash folders, an empty file and a file that isn't a photo.
+  - Every file did what it should through a dry run, `--apply` and a second dry run, and the source never changed.
+  - It is now a test that runs every time (`test/phone-export.test.ts`).
+- A larger simulated run, 2,000 photos and a 1 GB video, found no bugs. Memory stayed near 145 MB, since big files are streamed. But a dry run printed nothing for over a minute, most of it ExifTool reading each file: that's what the progress piece is for.
+- `datestamp import ... --manifest <file>` writes a CSV with a row for each photo and video:
+  - what happened to it;
+  - its source path, size, modified time and SHA-256;
+  - where it goes in the library, and where its date came from;
+  - when it was copied;
+  - a note for duplicates, errors and skipped files.
+- It is written in a dry run too, so a plan can be reviewed in a spreadsheet before `--apply`.
+- The manifest must be a new file, outside the source and the library, and its name can't look like an option. All of this is checked before anything else runs, and an existing file is never opened. A run that stops early, or a write that fails, leaves the manifest empty.
+- It opens cleanly in a spreadsheet: UTF-8 with a byte-order mark, every cell quoted, rows ending in CRLF. A `'` goes wherever a spreadsheet could start a formula.
+- `README.md` describes the manifest's columns and rules. `CLAUDE.md`'s dry-run rule now says what `--manifest` writes.
+- Test results:
+  - Windows, Node 24: 941 pass.
+  - Linux, Node 26, in a Debian 13 container: 936 pass.
+- Every protection was broken on purpose, one at a time (94 breaks across Windows and Linux), and every break was caught.
+- Three rounds of independent review:
+  - Round 1 (security, tests, correctness) found that one modified time too far from today could leave the whole manifest empty, that a write failing part way could leave part of it, and gaps in the tests, including a link to a folder inside the source. Fixed, with tests. The security review also raised spreadsheets that split columns at `;`, which I chose to guard.
+  - Round 2 (security, tests) found that a quote after a `;` could still start a formula in such a spreadsheet, and that `--manifest --apply` would quietly write a file named `--apply`. Fixed, with tests, along with more test gaps.
+  - Round 3: neither review found anything at its reporting bar. Its smaller points led to refusing a manifest named where a new library would go, and to tests for errors while cleaning up.
+
+**Decided:**
+
+- My real dry run waits until I have a cable. The simulation stands in until then, but it can't show what my own phones write.
+- `--manifest` before `--json`, progress output and CI.
+- The manifest is written in a dry run too, since a plan is reviewed before `--apply`.
+- Formulas are guarded for spreadsheets that split at `;` as well as at `,`.
+- Error and skipped rows say what went wrong and leave the size and hash empty.
+
+**Dropped:**
+
+- Nothing from the manifest's plan.
+- My real dry run, for now.
+
+**Next:**
+
+- My dry run on a real export in `samples/`, when I have a cable.
+- Then `--json`, progress output for large folders, and CI on Windows and Linux.

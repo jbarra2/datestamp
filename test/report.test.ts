@@ -2,16 +2,17 @@
 // a copy is in place, and folders that couldn't be read, count as errors.
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { Entry } from "../src/import.ts";
+import type { CopyEntry, Entry } from "../src/import.ts";
 import { countErrors, formatReport, type Report } from "../src/report.ts";
 
-const copied: Entry = {
+const copied: CopyEntry = {
   kind: "copy",
   relative: "IMG_0001.JPG",
   path: join("export", "IMG_0001.JPG"),
   choice: { kind: "metadata", clock: { year: 2026, month: 11, day: 25, hour: 14, minute: 22, second: 33 }, source: "EXIF DateTimeOriginal", fromUtc: false },
   sha256: "0".repeat(64),
   size: 10,
+  modified: 0,
   target: { folder: ["2026", "11"], name: "2026-11-25_142233.jpg" },
   warnings: [],
 };

@@ -1,11 +1,13 @@
 // datestamp import: plan where each photo and video goes, then, with --apply,
-// copy them. Planning only reads; nothing is written before --apply.
-import { mkdir } from "node:fs/promises";
+// copy them. Planning only reads; nothing is written to the library before
+// --apply.
+import { mkdir, type FileHandle } from "node:fs/promises";
 import { relative } from "node:path";
 import { copyIntoLibrary, CopyError, libraryFolder } from "./copy.js";
 import { canonicalTimeZone, chooseDate, isKnownTimeZone, type DateChoice } from "./dates.js";
 import { readTags, startExifTool, type FileTags } from "./exiftool.js";
 import { messageOf, openForReading, scanLibrary, sha256Of, walkSource, type SourceFile } from "./files.js";
+import { checkManifestPath, createManifest, manifestText, writeManifest } from "./manifest.js";
 import { isMediaMime } from "./media.js";
 import { targetFor, type NameBook, type Target } from "./names.js";
 import { checkPaths, PathRefusal, type ImportPaths } from "./paths.js";
@@ -21,15 +23,29 @@ export interface CopyEntry {
   choice: DateChoice;
   sha256: string;
   size: number;
+  /** The source's modified time when it was read, in milliseconds since 1970. */
+  modified: number;
   /** Where the plan puts the file; after --apply, where it went. */
   target: Target;
   /** Problems after the copy was safely in place. */
   warnings: string[];
+  /** When --apply put the copy in place. */
+  imported?: Date;
+}
+
+export interface DuplicateEntry {
+  kind: "duplicate";
+  relative: string;
+  sameAs: { library: string } | { source: string };
+  sha256: string;
+  size: number;
+  /** The source's modified time when it was read, in milliseconds since 1970. */
+  modified: number;
 }
 
 export type Entry =
   | CopyEntry
-  | { kind: "duplicate"; relative: string; sameAs: { library: string } | { source: string } }
+  | DuplicateEntry
   | { kind: "error"; relative: string; message: string }
   | { kind: "skipped"; relative: string; reason: string };
 
@@ -44,10 +60,16 @@ export interface Plan {
   names: NameBook;
 }
 
-async function hashFile(path: string): Promise<{ sha256: string; size: number }> {
+interface Hash {
+  sha256: string;
+  size: number;
+  modified: number;
+}
+
+async function hashFile(path: string): Promise<Hash> {
   const opened = await openForReading(path);
   try {
-    return { sha256: await sha256Of(opened.handle), size: opened.stats.size };
+    return { sha256: await sha256Of(opened.handle), size: opened.stats.size, modified: opened.stats.mtimeMs };
   } finally {
     await opened.handle.close();
   }
@@ -106,16 +128,14 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
   const content = new LibraryContent(library.bySize);
   const entries: Entry[] = [];
 
-  interface Hashed {
+  interface Hashed extends Hash {
     file: SourceFile;
-    sha256: string;
-    size: number;
   }
 
   /** Hashes a file and checks it against the library: an entry when that settles it. */
   async function check(file: SourceFile): Promise<Entry | Hashed> {
     const error = (message: string): Entry => ({ kind: "error", relative: file.relative, message });
-    let hashed: { sha256: string; size: number };
+    let hashed: Hash;
     try {
       hashed = await hashFile(file.path);
     } catch (e) {
@@ -126,7 +146,7 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
     try {
       const inLibrary = await content.find(hashed.size, hashed.sha256);
       if (inLibrary !== undefined) {
-        return { kind: "duplicate", relative: file.relative, sameAs: { library: relative(paths.library, inLibrary) } };
+        return { kind: "duplicate", relative: file.relative, sameAs: { library: relative(paths.library, inLibrary) }, ...hashed };
       }
     } catch (e) {
       return error(`couldn't check the library for a copy of it: ${messageOf(e)}`);
@@ -167,10 +187,10 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
       return fail(messageOf(e));
     }
     target = { folder: target.folder, name: library.names.claim(target.folder, target.name) };
-    return group.map(({ file }): Entry =>
+    return group.map(({ file, sha256, size, modified }): Entry =>
       file === keeper.file
-        ? { kind: "copy", relative: file.relative, path: file.path, choice, sha256: keeper.sha256, size: keeper.size, target, warnings: [] }
-        : { kind: "duplicate", relative: file.relative, sameAs: { source: keeper.file.relative } },
+        ? { kind: "copy", relative: file.relative, path: file.path, choice, sha256, size, modified, target, warnings: [] }
+        : { kind: "duplicate", relative: file.relative, sameAs: { source: keeper.file.relative }, sha256, size, modified },
     );
   }
 
@@ -237,7 +257,12 @@ export async function applyPlan(plan: Plan): Promise<Entry[]> {
         { source: entry.path, sha256: entry.sha256, size: entry.size, folder: real, name },
         isTaken,
       );
-      copies.set(entry.relative, { ...entry, target: { folder, name: copied.name }, warnings: copied.warnings });
+      copies.set(entry.relative, {
+        ...entry,
+        target: { folder, name: copied.name },
+        warnings: copied.warnings,
+        imported: new Date(),
+      });
     } catch (error) {
       if (error instanceof CopyError && error.diskFull) diskFull = true;
       copies.set(entry.relative, { kind: "error", relative: entry.relative, message: `couldn't copy: ${messageOf(error)}` });
@@ -257,6 +282,8 @@ export interface ImportOptions {
   apply: boolean;
   /** The time zone for dates stored in UTC, as given with --tz. */
   zone: string;
+  /** The file given with --manifest, as given. */
+  manifest?: string | undefined;
 }
 
 export interface Output {
@@ -283,7 +310,27 @@ export async function runImport(sourceArg: string, libraryArg: string, options: 
     return fail(`couldn't check the folders: ${messageOf(error)}`);
   }
 
+  // The manifest is checked and created before anything else is done, so a
+  // name that can't be used stops the run at once. It is written at the end;
+  // a run that stops before then leaves it empty.
+  let manifest: { path: string; handle: FileHandle } | undefined;
+  if (options.manifest !== undefined) {
+    let path: string;
+    try {
+      path = await checkManifestPath(options.manifest, paths);
+    } catch (error) {
+      if (error instanceof PathRefusal) return fail(error.message);
+      return fail(`couldn't check the manifest file: ${messageOf(error)}`);
+    }
+    try {
+      manifest = { path, handle: await createManifest(path) };
+    } catch (error) {
+      return fail(`couldn't create the manifest ${path}: ${messageOf(error)}`);
+    }
+  }
+
   const exifTool = startExifTool();
+  let manifestClosed = false;
   try {
     try {
       await exifTool.version();
@@ -293,11 +340,25 @@ export async function runImport(sourceArg: string, libraryArg: string, options: 
     const plan = await makePlan(paths, zone, (file) => readTags(exifTool, file));
     const entries = options.apply ? await applyPlan(plan) : plan.entries;
     const report: Report = { ...plan, apply: options.apply, zone, entries };
+    if (manifest !== undefined) report.manifest = manifest.path;
     io.out(formatReport(report));
-    return countErrors(report) > 0 ? 1 : 0;
+    let code = countErrors(report) > 0 ? 1 : 0;
+    if (manifest !== undefined) {
+      try {
+        const text = manifestText(report);
+        manifestClosed = true; // writeManifest closes it, whatever happens
+        await writeManifest(manifest.handle, text);
+      } catch (error) {
+        io.err(`datestamp: ${printable(`couldn't write the manifest ${manifest.path}: ${messageOf(error)}`)}\n`);
+        code = 1;
+      }
+    }
+    return code;
   } catch (error) {
     return fail(messageOf(error));
   } finally {
     await exifTool.end();
+    // The run's own result stands; the empty manifest is all that's left.
+    if (manifest !== undefined && !manifestClosed) await manifest.handle.close().catch(() => undefined);
   }
 }

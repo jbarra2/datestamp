@@ -8,9 +8,12 @@ import { printable } from "./text.js";
 export interface Report extends Omit<Plan, "names"> {
   apply: boolean;
   zone: string;
+  /** The manifest file's absolute path, with --manifest. */
+  manifest?: string;
 }
 
-function how(choice: DateChoice, zone: string): string {
+/** Where a date came from, as the report and the manifest say it. */
+export function howDated(choice: DateChoice, zone: string): string {
   const converted = (fromUtc: boolean): string => (fromUtc ? `, UTC to ${zone}` : "");
   switch (choice.kind) {
     case "metadata":
@@ -30,7 +33,7 @@ function entryLine(entry: Entry, report: Report): string {
   const label = (text: string): string => text.padEnd(10);
   switch (entry.kind) {
     case "copy":
-      return `${label(report.apply ? "copied" : "copy")} ${entry.relative} -> ${libraryPath(entry.target)} (${how(entry.choice, report.zone)})`;
+      return `${label(report.apply ? "copied" : "copy")} ${entry.relative} -> ${libraryPath(entry.target)} (${howDated(entry.choice, report.zone)})`;
     case "duplicate":
       return "library" in entry.sameAs
         ? `${label("duplicate")} ${entry.relative} (same as ${entry.sameAs.library} in the library)`
@@ -75,11 +78,16 @@ export function formatReport(report: Report): string {
   const otherCount = [...report.others.values()].reduce((sum, n) => sum + n, 0);
 
   const count = (label: string, n: number | string): string => `  ${`${label}:`.padEnd(23)}${n}`;
+  const dryRun =
+    report.manifest === undefined
+      ? "Dry run: nothing will be written. Add --apply to copy."
+      : "Dry run: only the manifest will be written. Add --apply to copy.";
   const lines = [
-    report.apply ? "Copying into the library." : "Dry run: nothing will be written. Add --apply to copy.",
+    report.apply ? "Copying into the library." : dryRun,
     `Source:  ${report.paths.source}`,
     `Library: ${report.paths.library}${report.paths.libraryExists ? "" : report.apply ? " (new)" : " (doesn't exist yet)"}`,
     `Time zone for dates stored in UTC: ${report.zone}`,
+    ...(report.manifest === undefined ? [] : [`Manifest: ${report.manifest}`]),
     "",
     ...report.entries.map((entry) => entryLine(entry, report)),
     "",
