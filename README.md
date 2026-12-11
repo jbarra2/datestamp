@@ -2,7 +2,7 @@
 
 A command-line tool for Windows and Linux that files photos and videos into a library sorted by the date each one was taken, as `YYYY/MM/YYYY-MM-DD_HHMMSS.ext`. Copies are bit-for-bit identical to the originals, sources are never changed, and nothing is written to the library until you pass `--apply`.
 
-**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, and can write a manifest or print its result as JSON. Progress output and CI come next.
+**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, shows its progress, and can write a manifest or print its result as JSON. CI comes next.
 
 ## Requirements
 
@@ -37,6 +37,9 @@ copy       random.jpg -> unknown-date\random.jpg (no date found)
 - **Odd files in a real export:** a file that isn't really a photo (a text file named `.jpg`) and an empty file are errors and aren't copied. Camera dates of all zeros are treated as no date.
 
 The summary counts the files copied, duplicates skipped, dates taken from file names, unknown dates and errors, and lists the unknown dates and errors. The exit code is `0` when every file was handled and `1` when anything failed.
+
+- **Progress:** in a terminal, one line shows what is happening while the plan is made and the files copied: files found, library files looked at, files checked, dates read, then files and megabytes or gigabytes copied. It is gone before the report or any error is printed. When the output goes to a pipe or a file, as with a scheduled run, nothing extra is printed.
+- **Big imports,** with 50 or more new files to read dates from (files already in the library don't count), read dates with up to 4 ExifTool processes at once, no more than the computer has processors. Names and suffixes come out exactly as with one.
 
 ### The manifest
 

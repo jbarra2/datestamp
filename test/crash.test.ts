@@ -34,6 +34,19 @@ describe("an error nothing caught", () => {
     expect(run.stderr).toBe("datestamp: bad\\u{202e}name\n");
   });
 
+  // The progress line shares stderr: the message must start on a clean line.
+  it("clears a progress line still on the terminal before its message", () => {
+    const progress = JSON.stringify(new URL("../dist/progress.js", import.meta.url).href);
+    const run = crashWith(
+      `Object.defineProperty(process.stderr, "isTTY", { value: true });` +
+        `const { progressFor } = await import(${progress});` +
+        `progressFor(process.stderr).show("Reading dates: 1 of 2", true);` +
+        `setTimeout(() => { throw new Error("boom"); }, 0);`,
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toBe(`\rReading dates: 1 of 2\r${" ".repeat(21)}\rdatestamp: boom\n`);
+  });
+
   it("that isn't an Error is printed as text", () => {
     const run = crashWith(`setTimeout(() => { throw "plain"; }, 0);`);
     expect(run.status).toBe(1);

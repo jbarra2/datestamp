@@ -2,10 +2,10 @@
 // and returns: the command never has to fall back on the crash handler. The
 // library scan, ExifTool's start, or writing the manifest is made to fail on cue.
 import { existsSync } from "node:fs";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { runImport } from "../src/import.ts";
+import { PARALLEL_READS, runImport } from "../src/import.ts";
 import { makeTempDir, removeTempDir } from "./temp.ts";
 
 const fail = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ const fail = vi.hoisted(() => ({
   text: false,
   closeRejects: false,
   endRejects: false,
+  maxProcs: undefined as number | undefined,
   ended: 0,
   closed: 0,
 }));
@@ -68,9 +69,10 @@ vi.mock("../src/exiftool.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/exiftool.ts")>();
   return {
     ...real,
-    startExifTool: () => {
+    startExifTool: (maxProcs?: number) => {
+      fail.maxProcs = maxProcs;
       if (!fail.start) {
-        const exifTool = real.startExifTool();
+        const exifTool = real.startExifTool(maxProcs);
         if (fail.endRejects) {
           const end = exifTool.end.bind(exifTool);
           exifTool.end = async () => {
@@ -113,17 +115,65 @@ afterEach(async () => {
   await removeTempDir(root);
 });
 
+/** What runImport did, in order: "out", "err", "show" and "clear". */
+let events: string[] = [];
+
 async function run(apply: boolean, manifest?: string, json = false): Promise<{ code: number; out: string[]; err: string[] }> {
   const out: string[] = [];
   const err: string[] = [];
+  events = [];
   const code = await runImport(
     join(root, "export"),
     join(root, "library"),
     { apply, zone: "America/Los_Angeles", json, ...(manifest === undefined ? {} : { manifest }) },
-    { out: (text) => out.push(text), err: (text) => err.push(text) },
+    {
+      out: (text) => {
+        events.push("out");
+        out.push(text);
+      },
+      err: (text) => {
+        events.push("err");
+        err.push(text);
+      },
+      progress: {
+        show: () => {
+          events.push("show");
+        },
+        clear: () => {
+          events.push("clear");
+        },
+      },
+    },
   );
   return { code, out, err };
 }
+
+// More processes start only while reads wait, so a small import still uses one.
+it("lets ExifTool run as many processes as a big import reads at once", async () => {
+  await run(false);
+  expect(fail.maxProcs).toBe(PARALLEL_READS);
+});
+
+// The progress line shares the terminal with the report and the errors.
+it("clears the progress line before printing the report", async () => {
+  await writeFile(join(root, "export", "a.jpg"), "not really a photo");
+  expect((await run(false)).out).toHaveLength(1);
+  expect(events).toContain("show");
+  expect(events.at(-1)).toBe("out");
+  expect(events.at(-2)).toBe("clear");
+});
+
+it("clears the progress line before printing an error", async () => {
+  fail.scan = true;
+  expect((await run(false)).code).toBe(1);
+  expect(events.slice(-2)).toEqual(["clear", "err"]);
+});
+
+it("clears the progress line before a warning after the report", async () => {
+  fail.endRejects = true;
+  await run(false);
+  expect(events.slice(-2)).toEqual(["clear", "err"]);
+});
 
 it.each([
   ["checked", "check", "couldn't check the manifest file: EACCES: permission denied, lstat\\u{1b}[2J"],

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { runImport } from "./import.js";
+import { progressFor } from "./progress.js";
 
 /** The version string in a parsed package.json, refusing anything else. */
 export function versionFrom(pkg: unknown): string {
@@ -54,7 +55,11 @@ export function createProgram(): Command {
         source,
         library,
         { apply: options.apply === true, zone: options.tz, manifest: options.manifest, json: options.json === true },
-        { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) },
+        {
+          out: (text) => process.stdout.write(text),
+          err: (text) => process.stderr.write(text),
+          progress: progressFor(process.stderr),
+        },
       );
     });
 

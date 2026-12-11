@@ -346,3 +346,49 @@ After pushing the manifest, I asked for `--json`, the next item on the Should li
 
 - My dry run on a real export in `samples/`, when I have a cable.
 - Then progress output for large folders, and CI on Windows and Linux.
+
+## 7. Progress output, and faster date reading (Claude Code, 2026-12-10)
+
+**Asked:**
+
+After pushing `--json`, I asked for progress output. From the options offered, I chose to also read dates with several ExifTool processes at once, since the simulated export showed most of the wait was ExifTool reading one file at a time.
+
+**What came back / what changed:**
+
+- In a terminal, one line on stderr shows what is happening: photos and videos found, library files looked at, files checked, dates read, then files and megabytes or gigabytes copied.
+  - It is rewritten in place at most five times a second, and cut to the terminal's width.
+  - It is gone before the report, the JSON or any error is printed.
+  - It shows only counts, never file names.
+- When stderr isn't a terminal (a pipe, a file, a scheduled run), nothing extra is printed.
+- Imports with 50 or more new files read dates with up to 4 ExifTool processes at once, no more than the computer has processors. Names are still given out one set of files at a time, in path order, so every name and suffix comes out exactly as before.
+- The 2,000-photo simulated export, before and after:
+  - dry run: 67 s, now 12 s;
+  - `--apply`: 128 s, now 54 s;
+  - second dry run: 26 s, now 10 s.
+- If datestamp crashes, the progress line is cleared before the message.
+- `README.md` describes the progress line and big imports.
+- Test results:
+  - Windows, Node 24: 1003 pass.
+  - Linux, Node 26, in a Debian 13 container: 998 pass.
+- Every protection was broken on purpose, one at a time (24 breaks), and every break was caught.
+- One review round (correctness, with a look at the tests) found nothing at High or Medium. Its smaller points led to:
+  - checking that ExifTool really may run several processes, and starting them sooner;
+  - counting files as the walk finds them, and showing progress while the library is scanned;
+  - a clock that can't step back for the progress line;
+  - clearing the line if datestamp crashes;
+  - clearer wording in the README.
+
+**Decided:**
+
+- Progress is shown only on a terminal, on stderr, as counts.
+- Up to 4 ExifTool processes from 50 new files on, and one below that.
+- The copy count is progress through the list: a file that fails to copy still counts as done, and the report lists it.
+
+**Dropped:**
+
+- Nothing from the plan.
+
+**Next:**
+
+- My dry run on a real export in `samples/`, when I have a cable.
+- Then CI on Windows and Linux.

@@ -129,9 +129,10 @@ async function leadsInside(realRoot: string, path: string): Promise<boolean> {
 /**
  * Lists the photos and videos under `root`, sorted by path. Links are listed
  * but never followed, and every folder walked and every file listed must
- * really be inside `root`, so the walk stays inside the source.
+ * really be inside `root`, so the walk stays inside the source. `found` hears
+ * how many photos and videos there are so far, after each one it finds.
  */
-export async function walkSource(root: string): Promise<SourceScan> {
+export async function walkSource(root: string, found: (count: number) => void = () => undefined): Promise<SourceScan> {
   const scan: SourceScan = {
     media: [],
     others: new Map(),
@@ -167,8 +168,10 @@ export async function walkSource(root: string): Promise<SourceScan> {
       else if (kind === "folder") folders.push(relative);
       else if (kind === "special") scan.special.push(relative);
       else if (!isMediaName(name)) scan.others.set(otherKind(name), (scan.others.get(otherKind(name)) ?? 0) + 1);
-      else if (await leadsInside(realRoot, join(root, relative))) scan.media.push({ path: join(root, relative), relative, name });
-      else scan.links.push(relative);
+      else if (await leadsInside(realRoot, join(root, relative))) {
+        scan.media.push({ path: join(root, relative), relative, name });
+        found(scan.media.length);
+      } else scan.links.push(relative);
     }
   }
   scan.media.sort((a, b) => byText(a.relative, b.relative));
@@ -206,11 +209,12 @@ export interface LibraryScan {
  * Indexes the library. Links are named but never followed, the system's own
  * folders are named but never read, and every folder read must really be
  * inside the library. A folder that can't be read stops the run, since a
- * duplicate could hide in it.
+ * duplicate could hide in it. `seen` hears how many files it has looked at.
  */
-export async function scanLibrary(root: string, exists: boolean): Promise<LibraryScan> {
+export async function scanLibrary(root: string, exists: boolean, seen: (count: number) => void = () => undefined): Promise<LibraryScan> {
   const scan: LibraryScan = { bySize: new Map(), names: new NameBook(), leftovers: [] };
   if (!exists) return scan;
+  let files = 0;
   const realRoot = await realpath(root);
   const folders: string[][] = [[]];
   for (let segments = folders.pop(); segments !== undefined; segments = folders.pop()) {
@@ -237,6 +241,8 @@ export async function scanLibrary(root: string, exists: boolean): Promise<Librar
       const same = scan.bySize.get(size);
       if (same === undefined) scan.bySize.set(size, [path]);
       else same.push(path);
+      files += 1;
+      seen(files);
     }
   }
   scan.leftovers.sort(byText);

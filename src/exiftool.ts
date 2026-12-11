@@ -6,11 +6,14 @@ import type { DateTags } from "./dates.js";
  * The one place datestamp starts ExifTool. `-config ""` turns ExifTool's
  * config file off, so a .ExifTool_config file in the folder datestamp runs
  * from, or in a home folder, never runs as code. ExifTool reads -config only
- * as its first arguments.
+ * as its first arguments. Up to `maxProcs` ExifTool processes run at once;
+ * more are started only while reads are waiting, each at most 250 ms after
+ * the one before (batch-cluster's own default is 1.5 seconds).
  */
-export function startExifTool(): ExifTool {
+export function startExifTool(maxProcs = 1): ExifTool {
   return new ExifTool({
-    maxProcs: 1,
+    maxProcs,
+    minDelayBetweenSpawnMillis: 250,
     exiftoolArgs: ["-config", "", ...DefaultExiftoolArgs],
   });
 }

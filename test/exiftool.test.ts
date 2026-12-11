@@ -74,6 +74,23 @@ it("starts ExifTool, reads its version and shuts it down", async () => {
   expect(Number.parseFloat(version)).toBeGreaterThanOrEqual(13);
 }, 60_000);
 
+// Several processes only help if the next one starts while reads wait, not
+// 1.5 seconds later (batch-cluster's own default).
+describe("how many ExifTool processes may run", () => {
+  it.each([
+    [undefined, 1],
+    [3, 3],
+  ])("startExifTool(%j) allows %d, starting each after 250 ms at most", async (asked, allowed) => {
+    const exiftool = asked === undefined ? startExifTool() : startExifTool(asked);
+    try {
+      expect(exiftool.options.maxProcs).toBe(allowed);
+      expect(exiftool.options.minDelayBetweenSpawnMillis).toBe(250);
+    } finally {
+      await exiftool.end();
+    }
+  });
+});
+
 describe("a planted .ExifTool_config file", () => {
   let folder = "";
   let marker = "";
