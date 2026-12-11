@@ -150,7 +150,12 @@ describe("planning", () => {
     await writeFile(Buffer.concat([Buffer.from(source + (WINDOWS ? "\\" : "/")), Buffer.from(bad)]), "photo");
     const entries = (await plan()).entries;
     expect(entries).toEqual([
-      { kind: "error", relative: expect.stringMatching(/^a\u{fffd}+\.jpg$/u), message: expect.stringMatching(/^its name isn't valid UTF-8, .*so it was left alone$/) },
+      {
+        kind: "error",
+        relative: expect.stringMatching(/^a\u{fffd}+\.jpg$/u),
+        message: expect.stringMatching(/^its name isn't valid UTF-8, .*so it was left alone$/),
+        badName: true,
+      },
     ]);
   });
 });

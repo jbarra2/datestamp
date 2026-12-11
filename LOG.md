@@ -300,3 +300,49 @@ I still had no cable to copy photos off my phone, so I asked to put my own dry r
 
 - My dry run on a real export in `samples/`, when I have a cable.
 - Then `--json`, progress output for large folders, and CI on Windows and Linux.
+
+## 6. `--json` (Claude Code, 2026-12-10)
+
+**Asked:**
+
+After pushing the manifest, I asked for `--json`, the next item on the Should list.
+
+**What came back / what changed:**
+
+- `datestamp import ... --json` prints the result as one JSON document on stdout in place of the report, with the same exit codes. It works with a dry run, `--apply` and `--manifest`.
+- The document holds:
+  - `ok`, true exactly when the exit code is 0;
+  - when the run started and finished, the folders and the time zone;
+  - whether the manifest was written;
+  - the summary numbers;
+  - every file, with the manifest's fields;
+  - every problem with its path;
+  - any temporary files an earlier run left behind.
+- Paths are exact, unlike the manifest's, so a script can act on them. A file left alone because of its name is marked `path_is_exact: false`, since its path is only how the name is shown.
+- The text is plain ASCII: any other character is written as a `\u` escape. A file name can't steer a terminal showing the JSON, and a JSON reader still gets every name back.
+- A run refused before it starts prints nothing on stdout.
+- The manifest and the JSON are now built from the same records, so they can't disagree. The report's summary and error list come from the same code as the JSON's.
+- If ExifTool doesn't stop cleanly at the end of a run, that's now a warning. The run's own result and exit code stand.
+- The phone-export test checks the JSON too, and `README.md` describes the document's fields with an example.
+- Test results:
+  - Windows, Node 24: 972 pass.
+  - Linux, Node 26, in a Debian 13 container: 967 pass.
+- Every protection was broken on purpose, one at a time (40 breaks), and every break was caught.
+- Two rounds of independent review:
+  - Round 1 (security, tests, correctness): the security review found nothing at its reporting bar. The others found that ExifTool failing to stop could make the exit code disagree with `ok`, that the README overstated how exact some paths are, and gaps in the tests, including one that couldn't fail. Fixed, with tests.
+  - Round 2 (security, tests): nothing at the reporting bar. Their smaller points led to the `path_is_exact` marker, a sorted list of other file kinds, and a note in the README to use `jq -a` when printing names.
+
+**Decided:**
+
+- `--json` replaces the report on stdout rather than adding to it, so a script reads one document.
+- Every file is listed, not only the summary, with exact paths and the manifest's field names.
+- The output is plain ASCII.
+
+**Dropped:**
+
+- Nothing from the plan for `--json`.
+
+**Next:**
+
+- My dry run on a real export in `samples/`, when I have a cable.
+- Then progress output for large folders, and CI on Windows and Linux.

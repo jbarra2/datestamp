@@ -4,9 +4,9 @@
 import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isWindowsDeviceName } from "./files.js";
-import type { Entry } from "./import.js";
 import { pathNesting, PathRefusal, realNesting, type ImportPaths } from "./paths.js";
-import { howDated, type Report } from "./report.js";
+import { fileRecords } from "./records.js";
+import type { Report } from "./report.js";
 
 export const MANIFEST_HEADER: readonly string[] = Object.freeze([
   "action",
@@ -49,67 +49,33 @@ export function csvRow(cells: readonly string[]): string {
   return `${cells.map(csvCell).join(",")}\r\n`;
 }
 
-/** ISO 8601 in UTC. A time past what a Date holds (a disk can store one) is left empty. */
-function utc(ms: number): string {
-  const at = new Date(ms);
-  return Number.isNaN(at.getTime()) ? "" : at.toISOString();
-}
-
 /**
  * The manifest: a byte-order mark, so spreadsheets read it as UTF-8, the
  * header, then a row for each folder that couldn't be read and each file in
- * the report, in the report's order. Paths are absolute, times are UTC.
+ * the report, in the report's order. Paths are absolute, times are UTC; a
+ * value that isn't there is an empty cell.
  */
 export function manifestText(report: Report): string {
-  const { source, library } = report.paths;
-  const copies = new Map<string, string>();
-  for (const entry of report.entries) {
-    if (entry.kind === "copy") copies.set(entry.relative, join(library, ...entry.target.folder, entry.target.name));
-  }
   const empty = ["", "", "", "", "", ""];
-
-  function row(entry: Entry): string[] {
-    const path = join(source, entry.relative);
-    switch (entry.kind) {
-      case "copy":
-        return [
-          report.apply ? "copied" : "copy",
-          path,
-          String(entry.size),
-          utc(entry.modified),
-          entry.sha256,
-          copies.get(entry.relative) ?? "",
-          howDated(entry.choice, report.zone),
-          entry.imported === undefined ? "" : entry.imported.toISOString(),
-          entry.warnings.join("; "),
-        ];
-      case "duplicate": {
-        // A duplicate points at the copy it matches: the library file, or
-        // the copy this import makes of another source file.
-        const { sameAs } = entry;
-        const inLibrary = "library" in sameAs;
-        return [
-          "duplicate",
-          path,
-          String(entry.size),
-          utc(entry.modified),
-          entry.sha256,
-          inLibrary ? join(library, sameAs.library) : (copies.get(sameAs.source) ?? ""),
-          "",
-          "",
-          inLibrary ? `same as ${sameAs.library} in the library` : `same as ${sameAs.source} in this import`,
-        ];
-      }
-      case "error":
-        return ["error", path, ...empty, entry.message];
-      case "skipped":
-        return ["skipped", path, ...empty, entry.reason];
-    }
-  }
-
+  const cell = (value: string | number | null): string => (value === null ? "" : String(value));
   const rows = [
-    ...report.folderErrors.map((folder) => ["error", join(source, folder.relative), ...empty, `couldn't read the folder: ${folder.message}`]),
-    ...report.entries.map(row),
+    ...report.folderErrors.map((folder) => [
+      "error",
+      join(report.paths.source, folder.relative),
+      ...empty,
+      `couldn't read the folder: ${folder.message}`,
+    ]),
+    ...fileRecords(report).map((r) => [
+      r.action,
+      r.source_path,
+      cell(r.size),
+      cell(r.modified),
+      cell(r.sha256),
+      cell(r.library_path),
+      cell(r.date_from),
+      cell(r.imported),
+      cell(r.note),
+    ]),
   ];
   return `\u{feff}${csvRow(MANIFEST_HEADER)}${rows.map(csvRow).join("")}`;
 }

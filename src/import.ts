@@ -7,6 +7,7 @@ import { copyIntoLibrary, CopyError, libraryFolder } from "./copy.js";
 import { canonicalTimeZone, chooseDate, isKnownTimeZone, type DateChoice } from "./dates.js";
 import { readTags, startExifTool, type FileTags } from "./exiftool.js";
 import { messageOf, openForReading, scanLibrary, sha256Of, walkSource, type SourceFile } from "./files.js";
+import { jsonReport, type RunInfo } from "./json.js";
 import { checkManifestPath, createManifest, manifestText, writeManifest } from "./manifest.js";
 import { isMediaMime } from "./media.js";
 import { targetFor, type NameBook, type Target } from "./names.js";
@@ -46,7 +47,13 @@ export interface DuplicateEntry {
 export type Entry =
   | CopyEntry
   | DuplicateEntry
-  | { kind: "error"; relative: string; message: string }
+  | {
+      kind: "error";
+      relative: string;
+      message: string;
+      /** Left alone because of its name: `relative` is the name as shown, not one that opens it. */
+      badName?: true;
+    }
   | { kind: "skipped"; relative: string; reason: string };
 
 export interface Plan {
@@ -211,7 +218,7 @@ export async function makePlan(paths: ImportPaths, zone: string, read: ReadTags)
   for (const link of scan.links) entries.push({ kind: "skipped", relative: link, reason: "a link, not followed" });
   for (const odd of scan.special) entries.push({ kind: "skipped", relative: odd, reason: "not a regular file" });
   for (const bad of scan.badNames) {
-    entries.push({ kind: "error", relative: bad, message: BAD_NAME });
+    entries.push({ kind: "error", relative: bad, message: BAD_NAME, badName: true });
   }
   entries.sort(byPath);
 
@@ -284,6 +291,8 @@ export interface ImportOptions {
   zone: string;
   /** The file given with --manifest, as given. */
   manifest?: string | undefined;
+  /** --json: print the result as one JSON document instead of the report. */
+  json?: boolean | undefined;
 }
 
 export interface Output {
@@ -293,6 +302,7 @@ export interface Output {
 
 /** Runs datestamp import and returns the exit code: 0 when every file was handled. */
 export async function runImport(sourceArg: string, libraryArg: string, options: ImportOptions, io: Output): Promise<number> {
+  const started = new Date();
   const fail = (message: string): number => {
     io.err(`datestamp: ${printable(message)}\n`);
     return 1;
@@ -341,23 +351,41 @@ export async function runImport(sourceArg: string, libraryArg: string, options: 
     const entries = options.apply ? await applyPlan(plan) : plan.entries;
     const report: Report = { ...plan, apply: options.apply, zone, entries };
     if (manifest !== undefined) report.manifest = manifest.path;
-    io.out(formatReport(report));
     let code = countErrors(report) > 0 ? 1 : 0;
+    // The manifest is written before the result is printed, so --json can say
+    // whether it was.
+    let manifestError: string | undefined;
     if (manifest !== undefined) {
       try {
         const text = manifestText(report);
         manifestClosed = true; // writeManifest closes it, whatever happens
         await writeManifest(manifest.handle, text);
       } catch (error) {
-        io.err(`datestamp: ${printable(`couldn't write the manifest ${manifest.path}: ${messageOf(error)}`)}\n`);
+        manifestError = messageOf(error);
         code = 1;
       }
+    }
+    if (options.json === true) {
+      const run: RunInfo = { started, finished: new Date(), exitCode: code };
+      if (manifest !== undefined) {
+        run.manifest = manifestError === undefined ? { path: manifest.path } : { path: manifest.path, error: manifestError };
+      }
+      io.out(jsonReport(report, run));
+    } else {
+      io.out(formatReport(report));
+    }
+    if (manifest !== undefined && manifestError !== undefined) {
+      io.err(`datestamp: ${printable(`couldn't write the manifest ${manifest.path}: ${manifestError}`)}\n`);
     }
     return code;
   } catch (error) {
     return fail(messageOf(error));
   } finally {
-    await exifTool.end();
+    // The result is already decided, and printed (with --json, "ok" in it),
+    // so an ExifTool that won't stop is reported, not made a failure.
+    await exifTool.end().catch((error: unknown) => {
+      io.err(`datestamp: ${printable(`warning: ExifTool didn't stop cleanly: ${messageOf(error)}`)}\n`);
+    });
     // The run's own result stands; the empty manifest is all that's left.
     if (manifest !== undefined && !manifestClosed) await manifest.handle.close().catch(() => undefined);
   }

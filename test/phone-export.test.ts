@@ -235,6 +235,34 @@ describe("a whole phone export", () => {
     }
   });
 
+  it("is planned the same way in --json, with every name exact", async () => {
+    const fresh = join(root, "json-library");
+    const run = await datestamp(["import", source, fresh, "--json"]);
+    expect(run.code).toBe(1);
+    expect(run.stdout).toMatch(/^[\x20-\x7e\n]*$/);
+    const doc = JSON.parse(run.stdout) as {
+      ok: boolean;
+      summary: Record<string, unknown>;
+      files: { action: string; source_path: string; library_path: string | null; date_from: string | null }[];
+    };
+    expect(doc.ok).toBe(false);
+    expect(doc.summary).toMatchObject({ copies: copies().length, duplicates: 2, errors: 2, hidden: 3 });
+    const want: Record<string, unknown> = {};
+    for (const [relative, e] of expected) {
+      const path = join(source, native(relative));
+      if (e.kind === "copy") want[path] = { action: "copy", library_path: join(fresh, native(e.target)), date_from: e.how };
+      else if (e.kind === "duplicate") want[path] = { action: "duplicate" };
+      else if (e.kind === "error") want[path] = { action: "error" };
+    }
+    const got: Record<string, unknown> = {};
+    for (const f of doc.files) {
+      got[f.source_path] =
+        f.action === "copy" ? { action: f.action, library_path: f.library_path, date_from: f.date_from } : { action: f.action };
+    }
+    expect(got).toEqual(want);
+    expect(existsSync(fresh)).toBe(false);
+  });
+
   it("is copied as planned, every copy identical with its modified time kept", async () => {
     const run = await datestamp(["import", source, library, "--apply"]);
     expect(run.code).toBe(1);

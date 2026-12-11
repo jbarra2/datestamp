@@ -46,13 +46,14 @@ export function createProgram(): Command {
       "--manifest <file>",
       "also write what happens to each file to <file>, as CSV; it must be a new file, outside the source and the library",
     )
+    .option("--json", "print the result as one JSON document, for scripts, instead of the report")
     .allowExcessArguments(false)
     .showHelpAfterError(HINT)
-    .action(async (source: string, library: string, options: { apply?: boolean; tz: string; manifest?: string }) => {
+    .action(async (source: string, library: string, options: { apply?: boolean; tz: string; manifest?: string; json?: boolean }) => {
       process.exitCode = await runImport(
         source,
         library,
-        { apply: options.apply === true, zone: options.tz, manifest: options.manifest },
+        { apply: options.apply === true, zone: options.tz, manifest: options.manifest, json: options.json === true },
         { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) },
       );
     });

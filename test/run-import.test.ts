@@ -16,6 +16,7 @@ const fail = vi.hoisted(() => ({
   write: false,
   text: false,
   closeRejects: false,
+  endRejects: false,
   ended: 0,
   closed: 0,
 }));
@@ -68,7 +69,17 @@ vi.mock("../src/exiftool.ts", async (importOriginal) => {
   return {
     ...real,
     startExifTool: () => {
-      if (!fail.start) return real.startExifTool();
+      if (!fail.start) {
+        const exifTool = real.startExifTool();
+        if (fail.endRejects) {
+          const end = exifTool.end.bind(exifTool);
+          exifTool.end = async () => {
+            await end();
+            throw new Error("ExifTool didn't exit\u{1b}[2J");
+          };
+        }
+        return exifTool;
+      }
       return {
         version: async () => {
           throw new Error("Perl must be installed\u{1b}[2J");
@@ -96,18 +107,19 @@ afterEach(async () => {
   fail.write = false;
   fail.text = false;
   fail.closeRejects = false;
+  fail.endRejects = false;
   fail.ended = 0;
   fail.closed = 0;
   await removeTempDir(root);
 });
 
-async function run(apply: boolean, manifest?: string): Promise<{ code: number; out: string[]; err: string[] }> {
+async function run(apply: boolean, manifest?: string, json = false): Promise<{ code: number; out: string[]; err: string[] }> {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runImport(
     join(root, "export"),
     join(root, "library"),
-    { apply, zone: "America/Los_Angeles", ...(manifest === undefined ? {} : { manifest }) },
+    { apply, zone: "America/Los_Angeles", json, ...(manifest === undefined ? {} : { manifest }) },
     { out: (text) => out.push(text), err: (text) => err.push(text) },
   );
   return { code, out, err };
@@ -156,6 +168,39 @@ it("returns 1, and closes the manifest, when its text can't be made", async () =
   expect(result.err).toEqual([`datestamp: couldn't write the manifest ${manifest}: Invalid time value\\u{1b}[2J\n`]);
   expect((await stat(manifest)).size).toBe(0);
   expect(fail.closed).toBe(1);
+});
+
+it("with --json, still prints the document, saying the manifest wasn't written", async () => {
+  fail.write = true;
+  const manifest = join(root, "manifest.csv");
+  const result = await run(false, manifest, true);
+  expect(result.code).toBe(1);
+  expect(result.out).toHaveLength(1);
+  expect(JSON.parse(result.out[0] ?? "")).toMatchObject({
+    ok: false,
+    manifest: { path: manifest, written: false, error: "ENOSPC: no space left on device\u{1b}[2J" },
+  });
+  expect(result.err).toEqual([`datestamp: couldn't write the manifest ${manifest}: ENOSPC: no space left on device\\u{1b}[2J\n`]);
+});
+
+it("with --json, prints nothing on stdout when the run stops", async () => {
+  fail.start = true;
+  expect(await run(false, undefined, true)).toEqual({
+    code: 1,
+    out: [],
+    err: ["datestamp: ExifTool couldn't start: Perl must be installed\\u{1b}[2J\n"],
+  });
+});
+
+// The result is already printed (with --json, "ok" in it), so the exit code
+// must agree with it; the stray ExifTool is only reported.
+it.each([false, true])("keeps the result's exit code when ExifTool doesn't stop cleanly (--json: %s)", async (json) => {
+  fail.endRejects = true;
+  const result = await run(false, undefined, json);
+  expect(result.code).toBe(0);
+  expect(result.out).toHaveLength(1);
+  if (json) expect(JSON.parse(result.out[0] ?? "")).toMatchObject({ ok: true });
+  expect(result.err).toEqual(["datestamp: warning: ExifTool didn't stop cleanly: ExifTool didn't exit\\u{1b}[2J\n"]);
 });
 
 it("closes the manifest once after writing it", async () => {

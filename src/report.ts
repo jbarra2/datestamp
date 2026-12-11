@@ -49,33 +49,72 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** Every problem: files that weren't handled, folders that couldn't be read, and trouble after a copy. */
-export function errorLines(report: Report): string[] {
-  const lines: string[] = [];
+/** A problem: a file that wasn't handled, a folder that couldn't be read, or trouble after a copy. */
+export interface Problem {
+  /** The path under the source folder; "" for the source folder itself. */
+  relative: string;
+  message: string;
+}
+
+/** Every problem, in the order the report lists them: folders first, then files. */
+export function problems(report: Report): Problem[] {
+  const found: Problem[] = [];
   for (const folder of report.folderErrors) {
-    lines.push(`${folder.relative === "" ? "." : folder.relative}: couldn't read the folder: ${folder.message}`);
+    found.push({ relative: folder.relative, message: `couldn't read the folder: ${folder.message}` });
   }
   for (const entry of report.entries) {
-    if (entry.kind === "error") lines.push(`${entry.relative}: ${entry.message}`);
-    if (entry.kind === "copy") for (const warning of entry.warnings) lines.push(`${entry.relative}: copied, but ${warning}`);
+    if (entry.kind === "error") found.push({ relative: entry.relative, message: entry.message });
+    if (entry.kind === "copy") for (const warning of entry.warnings) found.push({ relative: entry.relative, message: `copied, but ${warning}` });
   }
-  return lines;
+  return found;
+}
+
+/** Every problem as a line of the report, the source folder itself shown as ".". */
+export function errorLines(report: Report): string[] {
+  return problems(report).map((problem) => `${problem.relative === "" ? "." : problem.relative}: ${problem.message}`);
 }
 
 export function countErrors(report: Report): number {
-  return errorLines(report).length;
+  return problems(report).length;
+}
+
+/** The summary's numbers, as the report and --json give them. */
+export interface Counts {
+  copies: number;
+  duplicates: number;
+  datesFromFileNames: number;
+  unknownDates: number;
+  errors: number;
+  /** Files left alone that aren't photos or videos, by extension, sorted. */
+  others: [string, number][];
+  hidden: number;
+  links: number;
+  special: number;
+}
+
+export function summaryCounts(report: Report): Counts {
+  const copies = report.entries.filter((e) => e.kind === "copy");
+  const skipped = report.entries.filter((e) => e.kind === "skipped");
+  const links = skipped.filter((e) => e.reason.startsWith("a link")).length;
+  return {
+    copies: copies.length,
+    duplicates: report.entries.filter((e) => e.kind === "duplicate").length,
+    datesFromFileNames: copies.filter((e) => e.choice.kind === "filename" || e.choice.kind === "filename-date").length,
+    unknownDates: copies.filter((e) => e.choice.kind === "unknown").length,
+    errors: countErrors(report),
+    others: [...report.others.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    hidden: report.hidden,
+    links,
+    special: skipped.length - links,
+  };
 }
 
 /** The whole report, every line made safe for a terminal. */
 export function formatReport(report: Report): string {
-  const copies = report.entries.filter((e) => e.kind === "copy");
-  const duplicates = report.entries.filter((e) => e.kind === "duplicate").length;
-  const fromNames = copies.filter((e) => e.choice.kind === "filename" || e.choice.kind === "filename-date").length;
-  const unknown = copies.filter((e) => e.choice.kind === "unknown");
+  const counts = summaryCounts(report);
+  const unknown = report.entries.filter((e) => e.kind === "copy" && e.choice.kind === "unknown");
   const errors = errorLines(report);
-  const links = report.entries.filter((e) => e.kind === "skipped" && e.reason.startsWith("a link")).length;
-  const special = report.entries.filter((e) => e.kind === "skipped").length - links;
-  const otherCount = [...report.others.values()].reduce((sum, n) => sum + n, 0);
+  const otherCount = counts.others.reduce((sum, [, n]) => sum + n, 0);
 
   const count = (label: string, n: number | string): string => `  ${`${label}:`.padEnd(23)}${n}`;
   const dryRun =
@@ -92,21 +131,20 @@ export function formatReport(report: Report): string {
     ...report.entries.map((entry) => entryLine(entry, report)),
     "",
     report.apply ? "Summary:" : "Summary (dry run):",
-    count(report.apply ? "Copied" : "Would copy", copies.length),
-    count("Duplicates skipped", duplicates),
-    count("Dates from file names", fromNames),
-    count("Unknown dates", unknown.length),
-    count("Errors", errors.length),
+    count(report.apply ? "Copied" : "Would copy", counts.copies),
+    count("Duplicates skipped", counts.duplicates),
+    count("Dates from file names", counts.datesFromFileNames),
+    count("Unknown dates", counts.unknownDates),
+    count("Errors", counts.errors),
   ];
 
   const alone: string[] = [];
   if (otherCount > 0) {
-    const kinds = [...report.others.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    alone.push(`${plural(otherCount, "other file")} (${kinds.map(([kind, n]) => `${kind} ${n}`).join(", ")})`);
+    alone.push(`${plural(otherCount, "other file")} (${counts.others.map(([kind, n]) => `${kind} ${n}`).join(", ")})`);
   }
-  if (report.hidden > 0) alone.push(`${report.hidden} hidden`);
-  if (links > 0) alone.push(plural(links, "link"));
-  if (special > 0) alone.push(plural(special, "special file"));
+  if (counts.hidden > 0) alone.push(`${counts.hidden} hidden`);
+  if (counts.links > 0) alone.push(plural(counts.links, "link"));
+  if (counts.special > 0) alone.push(plural(counts.special, "special file"));
   if (alone.length > 0) lines.push(count("Left alone", alone.join(", ")));
 
   if (unknown.length > 0) {

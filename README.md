@@ -2,7 +2,7 @@
 
 A command-line tool for Windows and Linux that files photos and videos into a library sorted by the date each one was taken, as `YYYY/MM/YYYY-MM-DD_HHMMSS.ext`. Copies are bit-for-bit identical to the originals, sources are never changed, and nothing is written to the library until you pass `--apply`.
 
-**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, and can write a manifest. A JSON summary and CI come next.
+**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, and can write a manifest or print its result as JSON. Progress output and CI come next.
 
 ## Requirements
 
@@ -15,6 +15,7 @@ datestamp import <source> <library>              # dry run: prints the plan and 
 datestamp import <source> <library> --apply      # does the copy
 datestamp import <source> <library> --tz Europe/London
 datestamp import <source> <library> --manifest plan.csv   # also records every file's action
+datestamp import <source> <library> --json       # the result as JSON, for scripts
 ```
 
 For each photo and video in `<source>` and its subfolders, the plan prints where it goes and how its date was found:
@@ -59,6 +60,52 @@ The summary counts the files copied, duplicates skipped, dates taken from file n
 - The manifest must be a new file: an existing one is never overwritten. It can't be inside the source or the library, or where a library yet to be made would go. All of this is checked before anything else is done.
 - It is written once the run ends. A run that stops on an error before then, or a write that fails, leaves it empty.
 - A modified time too far from today for a date to hold (past the year 275760) is left empty.
+
+### JSON for scripts
+
+`--json` prints the result as one JSON document on stdout instead of the report, with the same exit codes. It works with a dry run, `--apply` and `--manifest`.
+
+```json
+{
+  "format": 1,
+  "ok": true,
+  "apply": false,
+  "started": "2026-12-10T22:00:00.000Z",
+  "finished": "2026-12-10T22:01:07.250Z",
+  "source": "C:\\Users\\me\\export",
+  "library": "D:\\Photos",
+  "library_existed": true,
+  "zone": "America/Los_Angeles",
+  "manifest": null,
+  "summary": {
+    "copies": 1, "duplicates": 0, "dates_from_file_names": 0, "unknown_dates": 0, "errors": 0,
+    "other_files": { ".aae": 1 }, "hidden": 0, "links": 0, "special_files": 0
+  },
+  "files": [
+    {
+      "action": "copy",
+      "source_path": "C:\\Users\\me\\export\\DCIM\\IMG_1234.JPG",
+      "path_is_exact": true,
+      "size": 2481349,
+      "modified": "2026-11-25T22:30:01.000Z",
+      "sha256": "9f2c41d5...",
+      "library_path": "D:\\Photos\\2026\\11\\2026-11-25_142233.jpg",
+      "date_from": "EXIF DateTimeOriginal",
+      "imported": null,
+      "note": null
+    }
+  ],
+  "errors": [],
+  "leftovers": []
+}
+```
+
+- `ok` is true exactly when the exit code is `0`. `summary.errors` counts the entries in `errors`, each a path and a message: files that weren't handled, folders that couldn't be read, and problems after a copy.
+- `files` has the manifest's fields, with numbers as numbers and `null` for a value that isn't there, plus `path_is_exact`. Paths are never changed the way the manifest guards spreadsheet formulas, so a script can act on them. The one exception is a file left alone because of its name (one that isn't valid UTF-8, shown with U+FFFD as in the report, or on Windows a name Windows would open as another). That is an `error` row with `path_is_exact: false`: its path is only how the name is shown, and it can even be the path of another file in the list.
+- `manifest` is `null` without `--manifest`, otherwise its `path`, whether it was `written`, and the `error` if it wasn't.
+- The text is plain ASCII: any other character, in a file name or anywhere else, is written as a `\u` escape. A JSON reader gets each name back as datestamp read it, and printing the JSON in a terminal can't be steered by a file name. A tool that prints the names it decoded prints them raw: use `jq -a` to keep them escaped.
+- `format` changes when the layout changes in a way a script could trip on.
+- When the run is refused before it starts (a bad folder, a manifest that exists, an unknown time zone), nothing is printed on stdout. The reason goes to stderr and the exit code is `1`.
 
 ## Build and test
 
