@@ -1,0 +1,125 @@
+# CI: the app's tests on Windows and Linux, the git hooks' own tests, and the
+# pre-push hook's checks over the whole history: no path that must never be
+# committed, no AI attribution, no author address at anthropic.com, no secrets.
+# test/workflow.test.ts pins how this file is written.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# The token may read the code and nothing else.
+permissions:
+  contents: read
+
+# Every script runs with bash -eo pipefail: the first failing command, in a
+# pipe too, fails the step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Tests on Windows (Node 24)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run verify
+
+  linux:
+    name: Tests on Linux (Node ${{ matrix.node }}, TZ ${{ matrix.tz }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+        tz: [UTC, America/Los_Angeles]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      # Vitest started directly, not through scripts/vitest.mjs: a launcher
+      # broken to report success whatever happens can't hide a failure here.
+      - run: npm run typecheck
+      - run: node node_modules/vitest/vitest.mjs run
+        env:
+          TZ: ${{ matrix.tz }}
+
+  hooks:
+    name: Git hooks, attribution and secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The hooks' tests fail on any case they skip when CI is set, as it is
+      # here. Two cases need awk to lower letters by the locale (gawk does,
+      # Ubuntu's default mawk doesn't) and a Turkish locale to try.
+      - name: Install gawk and the Turkish locale
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gawk locales
+          sudo locale-gen tr_TR.UTF-8
+          awk --version | head -n 1
+          test "$(LC_ALL=tr_TR.UTF-8 awk 'BEGIN { print tolower("I") }')" != i
+
+      # In a folder of its own, so the tests can hide it from PATH for the
+      # cases without gitleaks, and checked before it is unpacked.
+      - name: Install gitleaks 8.30.1
+        env:
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      - name: The hooks' own tests, every case run
+        run: sh .githooks/test.sh
+
+      # gitleaks reads its config and its ignore list from the folder it
+      # scans: one committed there would decide what every scan finds.
+      - name: No gitleaks config or ignore list in the repository
+        run: |
+          for file in .gitleaks.toml .gitleaksignore; do
+            if [ -e "$file" ]; then
+              echo "$file is in the repository: gitleaks would scan by its rules" >&2
+              false
+            fi
+          done
+
+      # Everything pre-push checks before a push, done by pre-push itself over
+      # every commit and tag, as if all of it went to an empty remote: paths
+      # (never-commit.awk), messages as git shows them and as stored, author
+      # and committer addresses, tag messages, and its gitleaks scan. Commits
+      # that reach GitHub in a pull request never pass through pre-push.
+      - name: Every commit and tag through pre-push
+        run: |
+          empty="$RUNNER_TEMP/empty.git"
+          git init -q --bare "$empty"
+          zero=0000000000000000000000000000000000000000
+          printf 'refs/heads/ci-history %s refs/heads/ci-history %s\n' "$(git rev-parse HEAD)" "$zero" > "$RUNNER_TEMP/refs"
+          git for-each-ref --format="%(refname) %(objectname) %(refname) $zero" refs/tags >> "$RUNNER_TEMP/refs"
+          cat "$RUNNER_TEMP/refs"
+          sh .githooks/pre-push "$empty" "$empty" < "$RUNNER_TEMP/refs"
+          echo "checked $(git rev-list --count HEAD) commits"

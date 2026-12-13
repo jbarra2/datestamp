@@ -392,3 +392,49 @@ After pushing `--json`, I asked for progress output. From the options offered, I
 
 - My dry run on a real export in `samples/`, when I have a cable.
 - Then CI on Windows and Linux.
+
+## 8. CI on Windows and Linux (Claude Code, 2026-12-10)
+
+**Asked:**
+
+After pushing the progress work, I asked for CI, the last item on the Should list. From the options offered, I chose:
+- to find out why one of the git hooks' own test cases failed on Linux, and fix it, before adding CI;
+- to make the two hook cases that proved nothing on Linux work there too;
+- to have the hooks report a secret even on a line marked `gitleaks:allow`;
+- to have `commit-msg` refuse the markers that make GitHub skip CI, such as `[skip ci]`.
+
+**What came back / what changed:**
+
+- `.github/workflows/ci.yml` runs on every push and pull request:
+  - the whole check on Windows, Node 24;
+  - the tests on Linux on Node 24 and 26, in UTC and `America/Los_Angeles` time, with Vitest started directly so a broken launcher can't hide a failure;
+  - the git hooks' own tests on Linux, with gawk, the Turkish locale and gitleaks installed so that no case skips;
+  - the `pre-push` hook itself over every commit and tag, as if all of the history were being pushed to an empty remote. That checks paths, messages, author and committer addresses, tag messages, and the history for secrets. Commits that arrive in a pull request never pass through my local `pre-push`, so CI is where they are checked.
+  - It also refuses a gitleaks config or ignore list in the repository, which would decide what every scan finds.
+- The workflow's token can only read the code. Actions are pinned to exact commits from releases at least 14 days old, and gitleaks is checked against its published SHA-256 before it is unpacked. No text from a branch name, pull request or commit reaches a script.
+- `test/workflow.test.ts` pins all of this, including every line of the workflow apart from comments, so any change to what CI does changes that test too.
+- The hooks' tests:
+  - One case failed on Linux: git there doesn't read a remote section named by a path that starts with "/". So two cases had never proved anything on Linux. They now use a `file://` URL, each with a control, and Linux CI proves those protections too.
+  - The hooks now pass `--ignore-gitleaks-allow`, with new cases for a key on a line marked `gitleaks:allow`.
+  - `commit-msg` refuses `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]` and a `skip-checks: true` trailer, which would make GitHub skip CI for a commit with nothing shown red. pre-push and CI run the same check on every commit.
+  - As CI runs it, the hooks' suite passes all 644 cases, with none skipped.
+- `CLAUDE.md` and `README.md` describe CI.
+- Before pushing anything, the jobs were rehearsed in clean containers: the Linux tests on Node 24 in Los Angeles time, and the hooks job step by step on Ubuntu 24.04. Each protection in the workflow and in the changed hook cases was broken on purpose, and each break was caught.
+- Three rounds of independent security and test review:
+  - Round 1 found that CI's own copies of the history checks were weaker than `pre-push`'s, and that the workflow test checked fragments a realistic edit could slip past. CI now runs `pre-push` itself, and the test pins the whole workflow.
+  - Round 2 found that a carriage return hidden in a comment could add a step the test couldn't see, and that `gitleaks:allow` silences gitleaks. Both are fixed.
+  - Round 3 found nothing new at its reporting bar beyond `gitleaks:allow`. Its smaller points led to refusing the skip-CI markers.
+
+**Decided:**
+
+- CI runs `pre-push` itself rather than copying its checks.
+- The workflow file must be plain ASCII, and every line of it is pinned by a test.
+
+**Dropped:**
+
+- Nothing from the plan.
+
+**Next:**
+
+- My first push with CI, and a look at its first run.
+- My dry run on a real export in `samples/`, when I have a cable.

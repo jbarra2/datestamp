@@ -2,7 +2,7 @@
 
 A command-line tool for Windows and Linux that files photos and videos into a library sorted by the date each one was taken, as `YYYY/MM/YYYY-MM-DD_HHMMSS.ext`. Copies are bit-for-bit identical to the originals, sources are never changed, and nothing is written to the library until you pass `--apply`.
 
-**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, shows its progress, and can write a manifest or print its result as JSON. CI comes next.
+**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, shows its progress, and can write a manifest or print its result as JSON. CI runs the tests on Windows and Linux on every push.
 
 ## Requirements
 

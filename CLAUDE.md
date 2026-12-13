@@ -57,7 +57,7 @@ In this order, recording which source was used:
 - `npm run verify` is the single check: typecheck, build, then every test. Run it before each commit.
 - `npm test` runs the tests. Vitest's global setup (`test/global-setup.ts`) builds `dist/` first, so the command tests always run the current source. `npm run build` builds on its own, and `node dist/cli.js --help` runs the built command.
 - Start Vitest through `npm test` (it goes through `scripts/vitest.mjs`), not `npx vitest`: on Windows, a terminal that starts in `c:\...` with a lower-case drive letter makes Vitest 5.1 load twice and fail every file.
-- Linux, until CI does it: run the same check in a throwaway container. It sends only the files git would track:
+- CI runs the checks on every push (see "Enforced mechanically"). To try Linux before pushing, run the same check in a throwaway container. It sends only the files git would track:
 
   ```
   git ls-files -co --exclude-standard -z | tar --null -T - -cf - | MSYS_NO_PATHCONV=1 docker run --rm -i -u node -w /home/node node:26-trixie sh -c 'mkdir app && tar -xf - -C app && cd app && npm ci && npm run verify'
@@ -81,9 +81,9 @@ Don't change any of these without asking.
 
 - **`.claude/settings.json`** denies pushes; switching to or moving `main`; skipping hooks; changing `core.hooksPath`; forced adds; `git clean`; `gh auth`; reading `.env` files or `secrets/`; and reading or editing `samples/`. It asks before `ssh`, `scp`, `sftp` and `rsync`, `gh`, installing packages or running `npx`, discarding work, reading `private/`, and editing `.claude/`, `.githooks/`, `.github/workflows/`, `.gitignore` or `.gitattributes`. It turns off commit and PR attribution, and the bypass-permissions mode.
 - **`.githooks/`**, turned on once per clone with `git config core.hooksPath .githooks`:
-  - `commit-msg` refuses AI attribution.
+  - `commit-msg` refuses AI attribution, and the markers that make GitHub skip CI (`[skip ci]` and the like).
   - `pre-commit` refuses paths that must never be committed (the rules are in `never-commit.awk`), then scans the staged changes with gitleaks. `pre-merge-commit` runs it on merges.
   - `pre-push` re-checks every outgoing commit, and once signing is set up, requires good signatures on `main`.
   - The details are in [.githooks/README.md](.githooks/README.md).
 - **`.gitignore`** keeps secrets, private notes, `samples/` and build output out of git. **`.gitattributes`** stores text with LF line endings, and the hooks must stay LF.
-- **CI**, once it's added: the tests on Windows and Linux, `sh .githooks/test.sh`, the attribution check on every commit, and gitleaks.
+- **CI** (`.github/workflows/ci.yml`, on every push and pull request): the whole check on Windows (Node 24); the tests on Linux on Node 24 and 26, in UTC and `America/Los_Angeles`, with Vitest started directly so a broken launcher can't hide a failure; `sh .githooks/test.sh` with gawk, the Turkish locale and gitleaks installed, so no case skips; every commit's message through `commit-msg` and every author and committer address through pre-push's check; and gitleaks over the whole history. The token is read-only, actions are pinned to commits, and gitleaks is checked against its SHA-256. `test/workflow.test.ts` pins all of this, so changing the workflow also changes that test.
