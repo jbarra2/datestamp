@@ -438,3 +438,36 @@ After pushing the progress work, I asked for CI, the last item on the Should lis
 
 - My first push with CI, and a look at its first run.
 - My dry run on a real export in `samples/`, when I have a cable.
+
+## 9. CI's first runs on GitHub (Claude Code, 2026-12-12)
+
+**Asked:**
+
+I committed the hooks change from entry 8 and asked for the CI commit. Then I pushed, asked for the first run to be checked, and after the fix, for the second run to be checked too.
+
+**What came back / what changed:**
+
+- The CI work went into `develop` as two commits: the hooks change (mine) and the workflow with its test and docs.
+- The first run on GitHub: the hooks job and all four Linux jobs passed. The Windows job failed one test.
+  - The test expected `libraryFolder` to give back the library's path as written. GitHub's Windows runner names its temp folder with a short name (`C:\Users\RUNNER~1\...`), and `libraryFolder` gives back the real path, with the long name, as it should. The app was right and the test was wrong.
+  - The failure was reproduced on my machine by pointing the temp folder at a short-name path, and the whole suite passes there after the fix.
+  - The test now expects the real path. A new test names the library through a link, so every machine checks that the real path comes back.
+  - Both tests were proved by breaking `libraryFolder` on purpose in two ways, and each break was caught.
+  - One review found nothing at High or Medium, and no other test that assumes a temp path is its own real path.
+- The second run passed every job:
+  - Windows, Node 24: the whole check, 1028 tests pass.
+  - Linux, Node 24 and 26, in UTC and Los Angeles time: 1023 tests pass in each.
+  - The hooks' suite: all 644 cases pass, none skipped, and `pre-push` passes over all 20 commits.
+- CI, the last item on the Should list, now passes on GitHub.
+
+**Decided:**
+
+- `libraryFolder`'s tests expect the real path, never the path as written.
+
+**Dropped:**
+
+- Nothing from the plan.
+
+**Next:**
+
+- My dry run on a real export in `samples/`, when I have a cable.
