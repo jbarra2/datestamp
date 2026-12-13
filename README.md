@@ -2,13 +2,15 @@
 
 A command-line tool for Windows and Linux that files photos and videos into a library sorted by the date each one was taken, as `YYYY/MM/YYYY-MM-DD_HHMMSS.ext`. Copies are bit-for-bit identical to the originals, sources are never changed, and nothing is written to the library until you pass `--apply`.
 
-**Status:** in development. `datestamp import` works, as a dry run and with `--apply`, shows its progress, and can write a manifest or print its result as JSON. CI runs the tests on Windows and Linux on every push.
+**Status:** `datestamp import` is finished: a dry run by default, `--apply`, progress in the terminal, a manifest, and JSON for scripts. CI runs the tests on Windows and Linux on every push. Nothing here deletes files; a `clean` command comes later.
 
 ## Requirements
 
 Node.js 24 or newer.
 
 ## Use
+
+In a clone, build it first (see [Build and test](#build-and-test)), then run `node dist/cli.js` where these examples say `datestamp`.
 
 ```
 datestamp import <source> <library>              # dry run: prints the plan and the summary
