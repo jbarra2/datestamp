@@ -610,6 +610,21 @@ printf '%s\n' "Fix the Claude API timeout in the on-call agent" "" "Retries now 
 accepted "accepts a message that only mentions Claude" cm "$work/m9"
 printf '%s\n' "Pair on the deploy CLI" "" "Co-authored-by: Alice Example <alice@example.com>" >"$work/m10"
 accepted "accepts a human co-author" cm "$work/m10"
+# GitHub skips CI for a head commit whose message holds one of these.
+for marker in "[skip ci]" "[ci skip]" "[no ci]" "[skip actions]" "[actions skip]" "[Skip CI]"; do
+  printf '%s\n' "Tidy the docs $marker" >"$work/m15"
+  refused "refuses $marker, which skips CI" cm "$work/m15"
+done
+said "... and says why" "asks GitHub to skip CI"
+printf '%s\n' "Tidy the docs" "" "" "skip-checks: true" >"$work/m16"
+refused "refuses a skip-checks: true trailer" cm "$work/m16"
+printf '%s\n' "Tidy the docs" "" "" "skip-checks:true" >"$work/m17"
+refused "refuses skip-checks:true without the space" cm "$work/m17"
+printf '%s\n' "Explain when CI may skip checks" "" "A skip ci note without brackets is just words." >"$work/m18"
+accepted "accepts a message that only talks about skipping CI" cm "$work/m18"
+printf '%s\n' "Fix the Claude API timeout [skip ci]" "" "$trailer" >"$work/m19"
+refused "refuses a message with both, attribution first" cm "$work/m19"
+said "... saying it carries AI attribution" "carries AI attribution"
 refused "refuses when the message file is missing" cm "$work/does-not-exist"
 refused "refuses when no message file is given" sh "$hooks/commit-msg"
 fi
@@ -718,8 +733,8 @@ fi
 : >"$STUB_LOG"
 : >"$STUB_ENV"
 accepted "with a clean gitleaks scan, the commit goes through" pc_stub
-exactly "gitleaks gets exactly: git --pre-commit --staged --redact --no-banner --verbose" \
-  "$STUB_LOG" git --pre-commit --staged --redact --no-banner --verbose
+exactly "gitleaks gets exactly: git --pre-commit --staged --redact --no-banner --verbose --ignore-gitleaks-allow" \
+  "$STUB_LOG" git --pre-commit --staged --redact --no-banner --verbose --ignore-gitleaks-allow
 exactly "... at the top of the repository, with replace objects off" "$STUB_ENV" "top=$(git rev-parse --show-toplevel)" "prefix=" "no-replace=1" "config=unset" "config-toml=unset"
 must mkdir -p sub
 : >"$STUB_ENV"
@@ -1840,13 +1855,28 @@ refused "a remote named like the URL git hands the hook isn't used" \
   pp_to mirror "refs/heads/feature/x $gone refs/heads/feature/x $zero"
 said "... so there is nothing to ask" "could not ask the remote"
 must git config --remove-section remote.mirror
-must git config "remote.$remote.url" "$remote"
-must git config "remote.$remote.uploadpack" "sh $(winpath "$work/fake-upload-pack")"
-control "the repository's uploadpack" "$remote"
-refused "an uploadpack in the repository's config isn't used" \
+# An uploadpack in the repository's config for the name of the remote being
+# pushed to. The hook asks by URL, so this guards against asking by name.
+must git config remote.origin.uploadpack "sh $(winpath "$work/fake-upload-pack")"
+control "the repository's uploadpack for origin" origin
+refused "an uploadpack set for the remote's name isn't used" \
   pp "refs/heads/feature/x $gone refs/heads/feature/x $zero"
 said "... so the private file is found" "private/notes.md"
-must git config --remove-section "remote.$remote"
+must git config --unset remote.origin.uploadpack
+# The same in a section named after the URL the hook is handed. Git reads no
+# remote section whose name starts with "/", so the URL is a file:// one, whose
+# section git reads on every system.
+case $remote in
+  /*) furl="file://$remote" ;;
+  *) furl="file:///$remote" ;;
+esac
+must git config "remote.$furl.url" "$furl"
+must git config "remote.$furl.uploadpack" "sh $(winpath "$work/fake-upload-pack")"
+control "the repository's uploadpack for a section named after the URL" "$furl"
+refused "... nor one in a section named after the URL" \
+  pp_to "$furl" "refs/heads/feature/x $gone refs/heads/feature/x $zero"
+said "... so the private file is found" "private/notes.md"
+must git config --remove-section "remote.$furl"
 ssh_url="ssh://example.invalid/datestamp.git"
 printf '#!/bin/sh\ncase "$*" in *git-upload-pack*) exec git-upload-pack "%s" ;; esac\nexit 1\n' \
   "$decoy" >"$work/fake-ssh" || { echo "setup failed: fake-ssh" >&2; exit 1; }
@@ -1879,12 +1909,13 @@ refused "... and the URL it would reach is printed without its password" \
 said "... (it is named)" "would reach https://example.invalid/decoy.git"
 lacks "... (checked)" "s3cr3t-token"
 must git config --global --remove-section "url.$asked_secret"
-must git config --global "remote.$remote.url" "$remote"
-must git config --global "remote.$remote.uploadpack" "sh $(winpath "$work/fake-upload-pack")"
+must git config --global "remote.$furl.url" "$furl"
+must git config --global "remote.$furl.uploadpack" "sh $(winpath "$work/fake-upload-pack")"
+control "the global config's uploadpack" "$furl"
 refused "an uploadpack in the global config isn't used either" \
-  pp "refs/heads/feature/x $gone refs/heads/feature/x $zero"
+  pp_to "$furl" "refs/heads/feature/x $gone refs/heads/feature/x $zero"
 said "... so the private file is found" "private/notes.md"
-must git config --global --remove-section "remote.$remote"
+must git config --global --remove-section "remote.$furl"
 
 # A tag pushed on its own brings the commits under it.
 new_repo
@@ -1955,7 +1986,7 @@ accepted "... also when the remote's commit isn't known here" \
 STUB_EXIT=0
 accepted "with a clean gitleaks scan, the push goes through" pp_stub "refs/heads/develop $new refs/heads/develop $old"
 exactly "gitleaks scans exactly the outgoing commits" \
-  "$STUB_LOG" git "--log-opts=$new ^$old $diffopts" --redact --no-banner --verbose
+  "$STUB_LOG" git "--log-opts=$new ^$old $diffopts" --redact --no-banner --verbose --ignore-gitleaks-allow
 exactly "... at the top of the repository, with replace objects off" "$STUB_ENV" "top=$(git rev-parse --show-toplevel)" "prefix=" "no-replace=1" "config=unset" "config-toml=unset"
 remote_has "$new" feature/z
 : >"$STUB_LOG"
@@ -1963,7 +1994,7 @@ accepted "a new branch is scanned against everything the remote has" \
   pp_stub "refs/heads/feature/y $new refs/heads/feature/y $zero"
 exactly "... which is what gitleaks is given" \
   "$STUB_LOG" git "--log-opts=$new ^$(printf '%s\n%s\n' "$new" "$old" | sort | paste -s -d ' ' - | sed 's/ / ^/') $diffopts" \
-  --redact --no-banner --verbose
+  --redact --no-banner --verbose --ignore-gitleaks-allow
 must mkdir -p sub
 : >"$STUB_ENV"
 accepted "run from a subfolder, the push goes through" \
@@ -2277,6 +2308,24 @@ else
   fixture_commit "Merge side"
   refused "... also when a merge commit adds the key itself" \
     pp_real "refs/heads/develop $(git rev-parse HEAD) refs/heads/develop $start"
+
+  # A gitleaks:allow comment on the line doesn't hide the key: each repository
+  # holds only the marked key, so nothing else can be what is found.
+  new_repo
+  printf 'token = "%s" # gitleaks:allow\n' "$key" >config.txt || { echo "setup failed: key file" >&2; exit 1; }
+  must git add config.txt
+  refused "pre-commit: the real gitleaks finds a key on a line marked gitleaks:allow" pc_real
+  said "... and the hook says so" "gitleaks reported a possible secret"
+  new_repo
+  fixture_commit "first"
+  remote_has HEAD develop
+  start=$(git rev-parse HEAD)
+  printf 'token = "%s" # gitleaks:allow\n' "$key" >config.txt || { echo "setup failed: key file" >&2; exit 1; }
+  must git add config.txt
+  fixture_commit "add a config"
+  refused "pre-push: the real gitleaks finds a key on a line marked gitleaks:allow" \
+    pp_real "refs/heads/develop $(git rev-parse HEAD) refs/heads/develop $start"
+  said "... and the hook says so" "gitleaks reported a possible secret"
 fi
 fi
 
