@@ -2,7 +2,7 @@
 // never overwrite, and go through a checked, flushed temporary file.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, open, readdir, readFile, stat, symlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, realpath, stat, symlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { copyIntoLibrary, CopyError, isOutside, libraryFolder, type CopyJob } from "../src/copy.ts";
@@ -173,10 +173,20 @@ describe("isOutside", () => {
 });
 
 describe("libraryFolder", () => {
+  // The real path, not the path as given: a temp folder named with a Windows
+  // short name (C:\Users\RUNNER~1\...) comes back with its long name.
   it("creates the year and month folders and gives their real path", async () => {
     const made = await libraryFolder(library, ["2027", "01"]);
-    expect(made).toBe(join(library, "2027", "01"));
+    expect(made).toBe(join(await realpath(library), "2027", "01"));
     expect((await stat(made)).isDirectory()).toBe(true);
+  });
+
+  it("gives the real path when the library is named through a link", async () => {
+    const named = join(root, "named");
+    await symlink(library, named, "junction");
+    const made = await libraryFolder(named, ["2027", "01"]);
+    expect(made).toBe(join(await realpath(library), "2027", "01"));
+    expect((await stat(join(library, "2027", "01"))).isDirectory()).toBe(true);
   });
 
   it("refuses a folder that leads to the library's parent, before creating anything there", async () => {
