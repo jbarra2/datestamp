@@ -471,3 +471,36 @@ I committed the hooks change from entry 8 and asked for the CI commit. Then I pu
 **Next:**
 
 - My dry run on a real export in `samples/`, when I have a cable.
+
+## 10. My dry run on photos from my phone (Claude Code, 2026-12-13)
+
+**Asked:**
+
+I asked what was left before the first release. Then I did the dry run the import piece was waiting on:
+- I sent 100 photos and videos from my phone to the laptop with Phone Link, Microsoft's app for linking a phone to Windows, and copied them into `samples/`. The transfer renamed every file to a plain number. Windows still showed each photo's date taken and camera, so the dates inside the files came through.
+- I ran a dry run, then `--apply`, then a second dry run, checked a few photos and videos against the phone's gallery, and shared the summaries and exit codes.
+
+**What came back / what changed:**
+
+- The dry run planned 100 copies, with 0 duplicates, 0 dates from file names, 38 unknown dates and 0 errors, and exited 0. It wrote nothing: `--apply` afterwards reported the library as new.
+  - 53 photos were dated by EXIF `DateTimeOriginal`, and 9 videos by QuickTime `CreateDate`, converted from UTC to Los Angeles time. The photos and videos I checked matched the times in the phone's gallery.
+  - 38 files (31 JPEG, 1 WebP and 6 MP4) had no date that datestamp reads, and their new names hold no date. They were planned for `unknown-date/` under their own names, with no guess from the file's modified time.
+  - The progress line showed while it ran.
+- `--apply` copied all 100, with the same counts and 0 errors, and exited 0.
+- The second dry run planned 0 copies and found all 100 already in the library, with 0 errors, and exited 0.
+- This was the last part of the import piece's done condition. With it, every Must and Should item in the plan is done.
+- Nothing in the code changed.
+
+**Decided:**
+
+- The dry run used files sent over Phone Link rather than waiting for a USB cable.
+- The first release to `main` is everything on `develop`: import with its dry run, `--manifest`, `--json`, progress output and CI.
+
+**Dropped:**
+
+- The two Could items are not built for this release: keeping Live Photo pairs together under one new name, and a `--layout` option.
+
+**Next:**
+
+- The first release, merging `develop` into `main`.
+- Another dry run on files copied straight from the phone's camera folder over USB. That keeps the original names, so it also tries dates from file names on real files.
