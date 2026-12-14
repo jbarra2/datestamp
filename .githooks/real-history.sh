@@ -23,7 +23,8 @@ export GIT_NO_REPLACE_OBJECTS
 # drops or changes the a/ b/ prefixes, changes the log format, hides a first
 # commit's diff, or reads parents from a commit-graph would hide a change from it.
 # Config in the environment overrides every config file; only an explicit git -c
-# from whoever runs git beats it.
+# from whoever runs git beats it. --ignore-gitleaks-allow makes gitleaks report a
+# secret even on a line that says gitleaks:allow, which a change could add.
 run_gitleaks() {
   env GIT_CONFIG_COUNT=12 \
     GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never \
@@ -38,7 +39,7 @@ run_gitleaks() {
     GIT_CONFIG_KEY_9=diff.srcPrefix GIT_CONFIG_VALUE_9=a/ \
     GIT_CONFIG_KEY_10=diff.dstPrefix GIT_CONFIG_VALUE_10=b/ \
     GIT_CONFIG_KEY_11=core.commitGraph GIT_CONFIG_VALUE_11=false \
-    gitleaks "$@"
+    gitleaks "$@" --ignore-gitleaks-allow
 }
 
 # real_history <hook name>: prints why and returns 1 when this repository can

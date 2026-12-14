@@ -1,0 +1,28 @@
+{
+  "name": "datestamp",
+  "version": "0.1.0",
+  "description": "Files photos and videos into a library sorted by the date each one was taken.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "datestamp": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node scripts/vitest.mjs run",
+    "verify": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "commander": "15.1.0",
+    "exiftool-vendored": "39.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}
